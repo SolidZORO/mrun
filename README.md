@@ -16,9 +16,9 @@
 
 ## 预览
 
-![mrun 运行多个项目](assets/images/1_run.png)
+![mrun 运行多个项目](assets/images/v0.1.3/1_run.png)
 
-![mrun 设置与终端外观](assets/images/2_setting.png)
+![mrun 设置与终端外观](assets/images/v0.1.3/2_setting.png)
 
 ## 功能
 
