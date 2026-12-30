@@ -1,0 +1,79 @@
+name: mrun-ci
+
+run-name: ${{ github.event.head_commit.message || github.event.pull_request.title || github.ref_name }}
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mrun-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-app:
+    name: macOS app
+    runs-on: macos-26
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Show Swift toolchain
+        run: |
+          set -euo pipefail
+          swift --version
+          xcodebuild -version
+
+      - name: Run tests
+        run: |
+          set -euo pipefail
+          swift test
+
+      - name: Build app bundle
+        run: |
+          set -euo pipefail
+          ./scripts/build-app.sh
+
+      - name: Verify app bundle
+        run: |
+          set -euo pipefail
+          test -d dist/mrun.app
+          test -x dist/mrun.app/Contents/MacOS/MRun
+          test -f dist/mrun.app/Contents/Resources/AppIcon.icns
+          test -f dist/mrun.app/Contents/Resources/Themes/Monokai.terminal
+          plutil -lint dist/mrun.app/Contents/Info.plist
+          codesign --verify --deep --strict dist/mrun.app
+
+      - name: Package artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          ditto -c -k --sequesterRsrc --keepParent dist/mrun.app dist-release/mrun-macos-arm64.zip
+          cd dist-release
+          shasum -a 256 mrun-macos-arm64.zip > mrun-macos-arm64.zip.sha256
+
+      - name: Write summary
+        run: |
+          set -euo pipefail
+          {
+            echo "### mrun macOS app"
+            echo ""
+            echo "- 产物：\`mrun-macos-arm64.zip\`"
+            echo "- SHA-256：\`$(cut -d' ' -f1 dist-release/mrun-macos-arm64.zip.sha256)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload app artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mrun-macos-arm64
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 14

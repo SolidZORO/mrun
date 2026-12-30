@@ -1,0 +1,111 @@
+name: mrun-release
+
+run-name: Release ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: macos-26
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Show Swift toolchain
+        run: |
+          set -euo pipefail
+          swift --version
+          xcodebuild -version
+
+      - name: Run tests
+        run: |
+          set -euo pipefail
+          swift test
+
+      - name: Build app bundle
+        env:
+          MRUN_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          MRUN_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          ./scripts/build-app.sh
+
+      - name: Verify app bundle
+        run: |
+          set -euo pipefail
+          test -d dist/mrun.app
+          test -x dist/mrun.app/Contents/MacOS/MRun
+          test -f dist/mrun.app/Contents/Resources/AppIcon.icns
+          test -f dist/mrun.app/Contents/Resources/Themes/Monokai.terminal
+          plutil -lint dist/mrun.app/Contents/Info.plist
+          codesign --verify --deep --strict dist/mrun.app
+
+      - name: Package release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          ditto -c -k --sequesterRsrc --keepParent dist/mrun.app dist-release/mrun-macos-arm64.zip
+          cd dist-release
+          shasum -a 256 mrun-macos-arm64.zip > mrun-macos-arm64.zip.sha256
+          RELEASE_TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          VERSION="${RELEASE_TAG#v}"
+          SHA256="$(cut -d' ' -f1 mrun-macos-arm64.zip.sha256)"
+          cat > version.json <<EOF
+          {
+            "version": "${VERSION}",
+            "tag": "${RELEASE_TAG}",
+            "releasedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "downloadURL": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/mrun-macos-arm64.zip",
+            "releaseURL": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}",
+            "sha256": "${SHA256}"
+          }
+          EOF
+          cat mrun-macos-arm64.zip.sha256
+          cat version.json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist-release/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist-release/* \
+              --target "$GITHUB_SHA" \
+              --title "mrun $RELEASE_TAG" \
+              --generate-notes
+          fi
+
+      - name: Write summary
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### mrun release"
+            echo ""
+            echo "- Tag: \`$RELEASE_TAG\`"
+            echo "- Asset: \`mrun-macos-arm64.zip\`"
+            echo "- Manifest: \`version.json\`"
+            echo "- App bundle: \`mrun.app\`"
+            echo "- SHA-256: \`$(cut -d' ' -f1 dist-release/mrun-macos-arm64.zip.sha256)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
