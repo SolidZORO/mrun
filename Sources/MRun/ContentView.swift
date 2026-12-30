@@ -61,6 +61,10 @@ struct ContentView: View {
         .background(WindowTransparencyConfigurator(transparent: model.isWindowTransparent))
         .preferredColorScheme(model.config.terminalTheme == .system ? nil : .dark)
         .task {
+            updates.prepareForRelaunch = { [model] in
+                model.prepareForUpdateRelaunch()
+            }
+            model.resumeAfterUpdateIfNeeded()
             updates.startAutomaticChecks()
         }
         .onChange(of: colorScheme) { _, _ in

@@ -55,10 +55,13 @@ jobs:
       - name: Package artifact
         run: |
           set -euo pipefail
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/mrun.app/Contents/Info.plist)"
+          ASSET_NAME="mrun_v${VERSION}_macos_arm64.zip"
           mkdir -p dist-release
-          ditto -c -k --sequesterRsrc --keepParent dist/mrun.app dist-release/mrun-macos-arm64.zip
+          ditto -c -k --sequesterRsrc --keepParent dist/mrun.app "dist-release/${ASSET_NAME}"
           cd dist-release
-          shasum -a 256 mrun-macos-arm64.zip > mrun-macos-arm64.zip.sha256
+          shasum -a 256 "${ASSET_NAME}" > "${ASSET_NAME}.sha256"
+          echo "ASSET_NAME=${ASSET_NAME}" >> "$GITHUB_ENV"
 
       - name: Write summary
         run: |
@@ -66,8 +69,8 @@ jobs:
           {
             echo "### mrun macOS app"
             echo ""
-            echo "- 产物：\`mrun-macos-arm64.zip\`"
-            echo "- SHA-256：\`$(cut -d' ' -f1 dist-release/mrun-macos-arm64.zip.sha256)\`"
+            echo "- 产物：\`$ASSET_NAME\`"
+            echo "- SHA-256：\`$(cut -d' ' -f1 "dist-release/${ASSET_NAME}.sha256")\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload app artifact

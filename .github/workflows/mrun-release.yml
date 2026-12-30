@@ -60,24 +60,26 @@ jobs:
       - name: Package release assets
         run: |
           set -euo pipefail
-          mkdir -p dist-release
-          ditto -c -k --sequesterRsrc --keepParent dist/mrun.app dist-release/mrun-macos-arm64.zip
-          cd dist-release
-          shasum -a 256 mrun-macos-arm64.zip > mrun-macos-arm64.zip.sha256
           RELEASE_TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           VERSION="${RELEASE_TAG#v}"
-          SHA256="$(cut -d' ' -f1 mrun-macos-arm64.zip.sha256)"
+          ASSET_NAME="mrun_v${VERSION}_macos_arm64.zip"
+          mkdir -p dist-release
+          ditto -c -k --sequesterRsrc --keepParent dist/mrun.app "dist-release/${ASSET_NAME}"
+          cd dist-release
+          shasum -a 256 "${ASSET_NAME}" > "${ASSET_NAME}.sha256"
+          SHA256="$(cut -d' ' -f1 "${ASSET_NAME}.sha256")"
           cat > version.json <<EOF
           {
             "version": "${VERSION}",
             "tag": "${RELEASE_TAG}",
             "releasedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "downloadURL": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/mrun-macos-arm64.zip",
+            "downloadURL": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET_NAME}",
             "releaseURL": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}",
             "sha256": "${SHA256}"
           }
           EOF
-          cat mrun-macos-arm64.zip.sha256
+          echo "ASSET_NAME=${ASSET_NAME}" >> "$GITHUB_ENV"
+          cat "${ASSET_NAME}.sha256"
           cat version.json
 
       - name: Publish GitHub Release
@@ -104,8 +106,8 @@ jobs:
             echo "### mrun release"
             echo ""
             echo "- Tag: \`$RELEASE_TAG\`"
-            echo "- Asset: \`mrun-macos-arm64.zip\`"
+            echo "- Asset: \`$ASSET_NAME\`"
             echo "- Manifest: \`version.json\`"
             echo "- App bundle: \`mrun.app\`"
-            echo "- SHA-256: \`$(cut -d' ' -f1 dist-release/mrun-macos-arm64.zip.sha256)\`"
+            echo "- SHA-256: \`$(cut -d' ' -f1 "dist-release/${ASSET_NAME}.sha256")\`"
           } >> "$GITHUB_STEP_SUMMARY"

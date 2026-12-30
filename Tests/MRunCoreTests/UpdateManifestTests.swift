@@ -8,7 +8,7 @@ final class UpdateManifestTests: XCTestCase {
           "version": "0.0.2",
           "tag": "v0.0.2",
           "releasedAt": "2026-12-30T12:00:00Z",
-          "downloadURL": "https://github.com/SolidZORO/mrun/releases/latest/download/mrun-macos-arm64.zip",
+          "downloadURL": "https://github.com/SolidZORO/mrun/releases/download/v0.0.2/mrun_v0.0.2_macos_arm64.zip",
           "releaseURL": "https://github.com/SolidZORO/mrun/releases/tag/v0.0.2",
           "sha256": "abc123"
         }
@@ -17,7 +17,7 @@ final class UpdateManifestTests: XCTestCase {
         let manifest = try JSONDecoder().decode(ReleaseManifest.self, from: Data(json.utf8))
 
         XCTAssertEqual(manifest.normalizedVersion, "0.0.2")
-        XCTAssertEqual(manifest.download?.lastPathComponent, "mrun-macos-arm64.zip")
+        XCTAssertEqual(manifest.download?.lastPathComponent, "mrun_v0.0.2_macos_arm64.zip")
         XCTAssertEqual(manifest.releasePage?.lastPathComponent, "v0.0.2")
         XCTAssertEqual(manifest.sha256, "abc123")
         XCTAssertTrue(manifest.isNewer(than: "0.0.1"))

@@ -8,7 +8,8 @@ final class UpdateController: ObservableObject {
         case idle
         case checking
         case upToDate
-        case available(ReleaseManifest)
+        case downloading(ReleaseManifest)
+        case installing(ReleaseManifest)
         case failed(String)
     }
 
@@ -16,13 +17,12 @@ final class UpdateController: ObservableObject {
     @Published private(set) var lastCheckedAt: Date?
 
     let currentVersion: String
+    var prepareForRelaunch: (@MainActor () -> Void)?
 
     private let manifestURL: URL
     private let session: URLSession
     private var automaticCheckTask: Task<Void, Never>?
-    private var promptedVersions: Set<String> = []
 
-    private static let dismissedVersionKey = "mrun.dismissedUpdateVersion"
     private static let automaticCheckInterval: Duration = .seconds(6 * 60 * 60)
 
     init(
@@ -35,11 +35,13 @@ final class UpdateController: ObservableObject {
         self.session = session
     }
 
-    var availableUpdate: ReleaseManifest? {
-        if case .available(let manifest) = state {
-            return manifest
+    var isBusy: Bool {
+        switch state {
+        case .checking, .downloading, .installing:
+            return true
+        case .idle, .upToDate, .failed:
+            return false
         }
-        return nil
     }
 
     func startAutomaticChecks() {
@@ -55,9 +57,7 @@ final class UpdateController: ObservableObject {
     }
 
     func checkForUpdates(userInitiated: Bool) async {
-        if case .checking = state {
-            return
-        }
+        guard !isBusy else { return }
 
         state = .checking
         do {
@@ -65,10 +65,7 @@ final class UpdateController: ObservableObject {
             lastCheckedAt = Date()
 
             if manifest.isNewer(than: currentVersion) {
-                state = .available(manifest)
-                if userInitiated || shouldPromptAutomatically(for: manifest) {
-                    presentUpdateAlert(for: manifest)
-                }
+                await downloadAndInstall(manifest, userInitiated: userInitiated)
             } else {
                 state = .upToDate
                 if userInitiated {
@@ -76,33 +73,83 @@ final class UpdateController: ObservableObject {
                 }
             }
         } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            let message = errorMessage(error)
             state = .failed(message)
             if userInitiated {
-                presentFailureAlert(message: message)
+                presentFailureAlert(title: "暂时无法检查更新", message: message)
             }
         }
     }
 
-    func openDownload(for manifest: ReleaseManifest) {
-        let target = manifest.download ?? manifest.releasePage ?? AppMetadata.releasesURL
-        NSWorkspace.shared.open(target)
+    private func downloadAndInstall(_ manifest: ReleaseManifest, userInitiated: Bool) async {
+        state = .downloading(manifest)
+        do {
+            let prepared = try await prepareUpdate(manifest: manifest)
+            state = .installing(manifest)
+            prepareForRelaunch?()
+            try launchSwap(prepared)
+            NSApp.terminate(nil)
+        } catch {
+            let message = errorMessage(error)
+            state = .failed(message)
+            if userInitiated {
+                presentFailureAlert(
+                    title: "自动更新失败",
+                    message: "\(message)\n\n可以前往 GitHub Releases 手动下载安装。"
+                )
+            }
+        }
     }
 
-    func openReleasePage(for manifest: ReleaseManifest) {
-        NSWorkspace.shared.open(manifest.releasePage ?? AppMetadata.releasesURL)
+    private func prepareUpdate(manifest: ReleaseManifest) async throws -> PreparedUpdate {
+        guard let downloadURL = manifest.download else {
+            throw UpdateCheckError.missingDownloadURL
+        }
+        guard let checksum = manifest.sha256?.trimmingCharacters(in: .whitespacesAndNewlines),
+              checksum.count == 64,
+              checksum.allSatisfy(\.isHexDigit) else {
+            throw UpdateCheckError.missingChecksum
+        }
+
+        let (tempURL, response) = try await session.download(from: downloadURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw UpdateCheckError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw UpdateCheckError.downloadStatus(httpResponse.statusCode)
+        }
+
+        let appURL = Bundle.main.bundleURL
+        guard appURL.pathExtension == "app" else {
+            throw UpdateCheckError.notAppBundle
+        }
+        let bundleIdentifier = Bundle.main.bundleIdentifier ?? "dev.mrun.desktop"
+
+        return try await Task.detached(priority: .userInitiated) {
+            try UpdateInstaller.prepare(
+                zipURL: tempURL,
+                expectedSHA256: checksum,
+                manifestVersion: manifest.normalizedVersion,
+                appURL: appURL,
+                expectedBundleIdentifier: bundleIdentifier
+            )
+        }.value
     }
 
-    private func shouldPromptAutomatically(for manifest: ReleaseManifest) -> Bool {
-        let version = manifest.normalizedVersion
-        if promptedVersions.contains(version) {
-            return false
-        }
-        if UserDefaults.standard.string(forKey: Self.dismissedVersionKey) == version {
-            return false
-        }
-        promptedVersions.insert(version)
-        return true
+    private func launchSwap(_ prepared: PreparedUpdate) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = [
+            prepared.scriptURL.path,
+            prepared.appURL.path,
+            prepared.stagedAppURL.path,
+            String(ProcessInfo.processInfo.processIdentifier),
+            prepared.backupAppURL.path,
+            prepared.stagingRootURL.path,
+        ]
+        try process.run()
     }
 
     private func fetchManifest() async throws -> ReleaseManifest {
@@ -128,29 +175,8 @@ final class UpdateController: ObservableObject {
         }
     }
 
-    private func presentUpdateAlert(for manifest: ReleaseManifest) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "发现新版本 v\(manifest.normalizedVersion)"
-
-        var lines = ["当前版本：v\(currentVersion)"]
-        if let notes = manifest.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
-            lines.append(notes)
-        }
-        lines.append("是否前往 GitHub 下载更新？")
-        alert.informativeText = lines.joined(separator: "\n\n")
-        alert.addButton(withTitle: "下载更新")
-        alert.addButton(withTitle: "打开发布页")
-        alert.addButton(withTitle: "稍后")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            openDownload(for: manifest)
-        case .alertSecondButtonReturn:
-            openReleasePage(for: manifest)
-        default:
-            UserDefaults.standard.set(manifest.normalizedVersion, forKey: Self.dismissedVersionKey)
-        }
+    private func errorMessage(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
     private func presentUpToDateAlert() {
@@ -162,10 +188,10 @@ final class UpdateController: ObservableObject {
         alert.runModal()
     }
 
-    private func presentFailureAlert(message: String) {
+    private func presentFailureAlert(title: String, message: String) {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "暂时无法检查更新"
+        alert.messageText = title
         alert.informativeText = message
         alert.addButton(withTitle: "好")
         alert.runModal()
@@ -175,7 +201,11 @@ final class UpdateController: ObservableObject {
 private enum UpdateCheckError: LocalizedError {
     case invalidResponse
     case httpStatus(Int)
+    case downloadStatus(Int)
     case invalidManifest
+    case missingDownloadURL
+    case missingChecksum
+    case notAppBundle
 
     var errorDescription: String? {
         switch self {
@@ -186,8 +216,16 @@ private enum UpdateCheckError: LocalizedError {
                 return "GitHub 上还没有发布版本信息（version.json）。"
             }
             return "GitHub 返回错误（HTTP \(statusCode)）。"
+        case .downloadStatus(let statusCode):
+            return "下载更新失败（HTTP \(statusCode)）。"
         case .invalidManifest:
             return "version.json 格式不正确。"
+        case .missingDownloadURL:
+            return "版本信息缺少下载地址。"
+        case .missingChecksum:
+            return "版本信息缺少 SHA-256 校验值。"
+        case .notAppBundle:
+            return "当前不是从 mrun.app 运行，无法自动更新。"
         }
     }
 }

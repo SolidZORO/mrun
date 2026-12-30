@@ -36,18 +36,18 @@
 - **透明只作用于终端内容**：终端背景可透明透出后面的窗口，但工具栏、四周 5px 留白和
   圆角跟随同一终端底色；5px 留白属于终端内边距，不会出现割裂的深色边框。
 - **字体大小**：10–24 pt 可调，默认 12 pt；保存后立即应用到所有标签的终端。
-- **自动检查更新**：启动时及每隔数小时读取 GitHub Releases 的 `version.json`，发现新版本
-  会提示前往下载；应用菜单里也可以手动「检查更新…」。
+- **静默自动更新**：启动时及每隔数小时读取 GitHub Releases 的 `version.json`，发现新版本
+  会自动下载、校验 SHA-256、替换应用并重启；重启后恢复更新前正在运行的服务。应用菜单里
+  也可以手动「检查更新…」。
 - **关于 mrun**：应用菜单「关于 mrun」显示版本号、版权信息和项目 GitHub 地址。
 - **原生、轻量**：SwiftUI + SwiftTerm，无 Electron、无 WebView；打包产物就是
   `mrun.app`。
 
 ## 下载
 
-前往 [GitHub Releases](https://github.com/SolidZORO/mrun/releases/latest) 下载最新版本：
-
-- 直接下载：[`mrun-macos-arm64.zip`](https://github.com/SolidZORO/mrun/releases/latest/download/mrun-macos-arm64.zip)
-- 全部版本：[github.com/SolidZORO/mrun/releases](https://github.com/SolidZORO/mrun/releases)
+前往 [GitHub Releases](https://github.com/SolidZORO/mrun/releases/latest) 下载最新版本，
+文件名为 `mrun_v<版本>_macos_arm64.zip`（例如 `mrun_v0.1.1_macos_arm64.zip`），
+同时附带 `.sha256` 校验文件。
 
 解压后得到 `mrun.app`，拖进「应用程序」即可。系统要求 macOS 14 或更新版本；
 Release 资产目前是 Apple Silicon（arm64）构建。
@@ -174,14 +174,16 @@ mrun 是 **Multiple Run** 的缩写：把多个需要同时开发的项目和服
 - `Sources/MRunCore`：配置模型、默认配置、JSON 持久化与容错。
 - `Sources/MRunCore/AppMetadata.swift`：版本、版权信息、项目链接与 `version.json` 解析、
   版本号比较。
+- `Sources/MRunCore/UpdateInstaller.swift`：更新包 SHA-256 校验、解包、版本与签名验证，
+  以及退出后替换应用并重启的辅助脚本。
 - `Sources/MRun/TerminalSession.swift`：SwiftTerm PTY、启动、重启、停止、字体应用、
   进程组信号与退出清理。
 - `Sources/MRun/TerminalProfile.swift`：解析 Terminal `.terminal` 主题文件。
 - `Sources/MRun/TerminalTheme+SwiftTerm.swift`：主题查找、透明度覆盖、`Matrix` 和系统配色。
 - `Sources/MRun/ProcessMetrics.swift`：进程组 CPU / 内存 / 进程数 / 监听端口采样与格式化。
 - `Sources/MRun/AppModel.swift`：标签、服务选择、会话和配置协调。
-- `Sources/MRun/UpdateController.swift`：读取 GitHub Releases 的 `version.json`，自动检查
-  更新并提示下载。
+- `Sources/MRun/UpdateController.swift`：读取 GitHub Releases 的 `version.json`，静默下载
+  并安装更新，完成后自动重启。
 - `Sources/MRun/AboutView.swift`：关于窗口（版本、版权信息、GitHub 地址与更新检查）。
 - `Sources/MRun/ContentView.swift`：顶部单行工具栏、终端透明区域与不透明边框布局。
 - `Sources/MRun/ConfigEditorView.swift`：设置窗口（标签与服务、终端外观、字体大小）。
@@ -206,17 +208,17 @@ swift test
   `mrun-macos-arm64` 的 Artifact，内含：
 
   ```text
-  mrun-macos-arm64.zip
-  mrun-macos-arm64.zip.sha256
+  mrun_v<版本>_macos_arm64.zip
+  mrun_v<版本>_macos_arm64.zip.sha256
   ```
 
 - **Release** (`mrun-release.yml`)：推送 `v*` 标签或手动触发并填写 tag 时，测试、构建并
-  发布 GitHub Release，附上 `mrun-macos-arm64.zip`（解压得到 `mrun.app`）、校验文件
+  发布 GitHub Release，附上 `mrun_v<版本>_macos_arm64.zip`（解压得到 `mrun.app`）、校验文件
   和供应用内更新检查使用的 `version.json`：
 
   ```bash
-  git tag v0.1.0
-  git push origin v0.1.0
+  git tag v0.1.1
+  git push origin v0.1.1
   ```
 
 `version.json` 的地址固定为：
@@ -229,11 +231,11 @@ https://github.com/SolidZORO/mrun/releases/latest/download/version.json
 
 ```json
 {
-  "version": "0.1.0",
-  "tag": "v0.1.0",
+  "version": "0.1.1",
+  "tag": "v0.1.1",
   "releasedAt": "2026-12-30T12:00:00Z",
-  "downloadURL": "https://github.com/SolidZORO/mrun/releases/latest/download/mrun-macos-arm64.zip",
-  "releaseURL": "https://github.com/SolidZORO/mrun/releases/tag/v0.1.0",
+  "downloadURL": "https://github.com/SolidZORO/mrun/releases/download/v0.1.1/mrun_v0.1.1_macos_arm64.zip",
+  "releaseURL": "https://github.com/SolidZORO/mrun/releases/tag/v0.1.1",
   "sha256": "…"
 }
 ```

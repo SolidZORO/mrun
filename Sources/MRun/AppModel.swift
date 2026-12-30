@@ -2,6 +2,10 @@ import Combine
 import Foundation
 import MRunCore
 
+private struct UpdateResumeState: Codable {
+    var serviceIDs: [UUID]
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var config: AppConfig
@@ -201,6 +205,42 @@ final class AppModel: ObservableObject {
         config.selectedWorkspaceID = config.workspaces.first?.id
         normalizeSelections()
         persist()
+    }
+
+    func prepareForUpdateRelaunch() {
+        let runningIDs = sessions
+            .filter { $0.value.isActive }
+            .map(\.key)
+        guard !runningIDs.isEmpty else {
+            try? FileManager.default.removeItem(at: updateResumeURL)
+            return
+        }
+        do {
+            let directory = updateResumeURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(UpdateResumeState(serviceIDs: runningIDs))
+            try data.write(to: updateResumeURL, options: .atomic)
+        } catch {
+            return
+        }
+    }
+
+    func resumeAfterUpdateIfNeeded() {
+        guard let data = try? Data(contentsOf: updateResumeURL) else { return }
+        try? FileManager.default.removeItem(at: updateResumeURL)
+        guard let state = try? JSONDecoder().decode(UpdateResumeState.self, from: data) else {
+            return
+        }
+        for serviceID in state.serviceIDs {
+            guard let session = sessions[serviceID], session.service.enabled else { continue }
+            session.start()
+        }
+    }
+
+    private var updateResumeURL: URL {
+        store.url
+            .deletingLastPathComponent()
+            .appendingPathComponent("resume-after-update.json")
     }
 
     private func buildSessions() {

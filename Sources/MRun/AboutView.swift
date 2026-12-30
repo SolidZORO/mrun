@@ -64,13 +64,12 @@ struct AboutView: View {
                 } label: {
                     Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
                 }
-                .disabled(updates.state == .checking)
+                .disabled(updates.isBusy)
 
-                if case .available(let manifest) = updates.state {
-                    Button("下载更新") {
-                        updates.openDownload(for: manifest)
+                if case .failed = updates.state {
+                    Button("打开发布页") {
+                        NSWorkspace.shared.open(AppMetadata.releasesURL)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
             }
 
@@ -96,18 +95,23 @@ struct AboutView: View {
             Text("已是最新版本")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        case .available(let manifest):
-            VStack(spacing: 3) {
-                Text("发现新版本 v\(manifest.normalizedVersion)")
-                    .font(.system(size: 12, weight: .semibold))
-                if let notes = manifest.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !notes.isEmpty {
-                    Text(notes)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .multilineTextAlignment(.center)
-                }
+        case .downloading(let manifest):
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在下载更新 v\(manifest.normalizedVersion)…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .installing(let manifest):
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在安装更新 v\(manifest.normalizedVersion)，即将重启…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
             }
         case .failed(let message):
             Text("暂时无法检查更新：\(message)")
