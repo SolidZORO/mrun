@@ -132,4 +132,9 @@ enum RuntimeFormat {
         let visible = ports.prefix(3).map(String.init).joined(separator: ", ")
         return ports.count > 3 ? "\(visible) +\(ports.count - 3)" : visible
     }
+
+    static func localhostURL(for port: Int) -> URL? {
+        guard (1...65_535).contains(port) else { return nil }
+        return URL(string: "http://localhost:\(port)")
+    }
 }

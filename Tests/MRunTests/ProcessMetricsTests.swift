@@ -36,4 +36,19 @@ final class ProcessMetricsTests: XCTestCase {
         XCTAssertEqual(RuntimeFormat.ports([3000]), "3000")
         XCTAssertEqual(RuntimeFormat.ports([3000, 5173, 8080, 9000]), "3000, 5173, 8080 +1")
     }
+
+    func testLocalhostURL() {
+        XCTAssertEqual(
+            RuntimeFormat.localhostURL(for: 9955)?.absoluteString,
+            "http://localhost:9955"
+        )
+        XCTAssertNil(RuntimeFormat.localhostURL(for: 0))
+        XCTAssertNil(RuntimeFormat.localhostURL(for: 70_000))
+    }
+
+    func testSplitModeCycles() {
+        XCTAssertEqual(SplitMode.off.next, .vertical)
+        XCTAssertEqual(SplitMode.vertical.next, .horizontal)
+        XCTAssertEqual(SplitMode.horizontal.next, .off)
+    }
 }

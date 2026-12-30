@@ -30,7 +30,10 @@
 - **自动记忆**：标签、服务目录、命令、勾选状态、当前选中的标签与服务都保存在
   `~/.config/mrun/config.json`，下次打开继续使用。
 - **单行实时状态**：顶部一行显示运行状态、PID、运行时长、进程组内进程数、CPU、内存、
-  监听端口和项目目录；每 2 秒刷新一次。
+  监听端口和项目目录；每 2 秒刷新一次。点击端口可直接在浏览器打开
+  `http://localhost:<端口>`。
+- **分列视图**：标签栏右侧的分列按钮可在「竖排 / 横排 / 默认单屏」之间切换，把多个标签的
+  终端同时列在一个窗口里；点击分栏顶部可切换当前标签。
 - **终端外观**：`设置 → 终端外观` 里可以选配色主题、调背景不透明度和字体大小。内置
   `Monokai`、`Matrix` 和 `跟随系统`，并支持读取 Terminal 的 `.terminal` 主题文件。
 - **透明只作用于终端内容**：终端背景可透明透出后面的窗口，但工具栏、四周 5px 留白和
@@ -46,7 +49,7 @@
 ## 下载
 
 前往 [GitHub Releases](https://github.com/SolidZORO/mrun/releases/latest) 下载最新版本，
-文件名为 `mrun_v<版本>_macos_arm64.zip`（例如 `mrun_v0.1.1_macos_arm64.zip`），
+文件名为 `mrun_v<版本>_macos_arm64.zip`（例如 `mrun_v0.1.2_macos_arm64.zip`），
 同时附带 `.sha256` 校验文件。
 
 解压后得到 `mrun.app`，拖进「应用程序」即可。系统要求 macOS 14 或更新版本；
@@ -217,8 +220,8 @@ swift test
   和供应用内更新检查使用的 `version.json`：
 
   ```bash
-  git tag v0.1.1
-  git push origin v0.1.1
+  git tag v0.1.2
+  git push origin v0.1.2
   ```
 
 `version.json` 的地址固定为：
@@ -231,11 +234,11 @@ https://github.com/SolidZORO/mrun/releases/latest/download/version.json
 
 ```json
 {
-  "version": "0.1.1",
-  "tag": "v0.1.1",
+  "version": "0.1.2",
+  "tag": "v0.1.2",
   "releasedAt": "2026-12-30T12:00:00Z",
-  "downloadURL": "https://github.com/SolidZORO/mrun/releases/download/v0.1.1/mrun_v0.1.1_macos_arm64.zip",
-  "releaseURL": "https://github.com/SolidZORO/mrun/releases/tag/v0.1.1",
+  "downloadURL": "https://github.com/SolidZORO/mrun/releases/download/v0.1.2/mrun_v0.1.2_macos_arm64.zip",
+  "releaseURL": "https://github.com/SolidZORO/mrun/releases/tag/v0.1.2",
   "sha256": "…"
 }
 ```

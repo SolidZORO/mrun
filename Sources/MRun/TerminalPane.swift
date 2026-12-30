@@ -4,27 +4,36 @@ import SwiftUI
 
 struct TerminalPane: NSViewRepresentable {
     let session: TerminalSession?
+    var autoFocus: Bool = true
 
     func makeNSView(context: Context) -> TerminalContainerView {
         let container = TerminalContainerView()
-        container.show(session: session)
+        container.show(session: session, autoFocus: autoFocus)
         return container
     }
 
     func updateNSView(_ container: TerminalContainerView, context: Context) {
-        container.show(session: session)
+        container.show(session: session, autoFocus: autoFocus)
     }
 }
 
 @MainActor
 final class TerminalContainerView: NSView {
     private weak var shownSession: TerminalSession?
+    private var autoFocus = true
 
     override var isFlipped: Bool { true }
 
-    func show(session: TerminalSession?) {
-        if shownSession === session,
-           session?.terminalView.superview === self {
+    func show(session: TerminalSession?, autoFocus: Bool = true) {
+        let sessionChanged = shownSession !== session
+            || session?.terminalView.superview !== self
+        let focusBecameActive = autoFocus && !self.autoFocus
+        self.autoFocus = autoFocus
+
+        if !sessionChanged {
+            if focusBecameActive, let terminalView = session?.terminalView {
+                focus(terminalView)
+            }
             return
         }
 
@@ -36,6 +45,12 @@ final class TerminalContainerView: NSView {
         terminalView.autoresizingMask = [.width, .height]
         addSubview(terminalView)
 
+        if autoFocus {
+            focus(terminalView)
+        }
+    }
+
+    private func focus(_ terminalView: NSView) {
         DispatchQueue.main.async { [weak self, weak terminalView] in
             guard let self,
                   let terminalView,

@@ -29,21 +29,28 @@ struct ContentView: View {
             .background(Color(nsColor: .windowBackgroundColor))
 
             ZStack {
-                TerminalPane(session: model.activeSession)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if model.splitMode == .off {
+                    TerminalPane(session: model.activeSession)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if model.activeSession == nil {
-                    VStack(spacing: 8) {
-                        Image(systemName: "terminal")
-                            .font(.system(size: 30, weight: .light))
-                        Text("在右上角添加一个项目标签")
-                            .font(.system(size: 13))
+                    if model.activeSession == nil {
+                        VStack(spacing: 8) {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 30, weight: .light))
+                            Text("在右上角添加一个项目标签")
+                                .font(.system(size: 13))
+                        }
+                        .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(.secondary)
+                } else {
+                    SplitTerminalView(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .background(
-                model.activeSession == nil ? Color(nsColor: .windowBackgroundColor) : Color.clear
+                model.activeSession == nil && model.splitMode == .off
+                    ? Color(nsColor: .windowBackgroundColor)
+                    : Color.clear
             )
             .padding(5)
             .background(
@@ -210,6 +217,17 @@ private struct WorkspaceTabsView: View {
 
             Spacer(minLength: 4)
 
+            Button {
+                model.cycleSplitMode()
+            } label: {
+                Image(systemName: splitSymbolName)
+                    .frame(width: 16, height: 16)
+                    .foregroundStyle(model.splitMode == .off ? Color.primary : Color.accentColor)
+            }
+            .buttonStyle(.borderless)
+            .help(splitHelpText)
+            .accessibilityLabel("分列")
+
             Button(action: onAdd) {
                 Image(systemName: "plus")
                     .frame(width: 16, height: 16)
@@ -231,6 +249,21 @@ private struct WorkspaceTabsView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var splitSymbolName: String {
+        model.splitMode == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1"
+    }
+
+    private var splitHelpText: String {
+        switch model.splitMode {
+        case .off:
+            return "分列：关闭（点击切换为竖排）"
+        case .vertical:
+            return "分列：竖排（点击切换为横排）"
+        case .horizontal:
+            return "分列：横排（点击取消）"
+        }
     }
 
     private func workspaceTab(_ workspace: Workspace) -> some View {
@@ -275,6 +308,114 @@ private struct WorkspaceTabsView: View {
                 model.closeWorkspace(workspace.id)
             }
             .disabled(model.config.workspaces.count <= 1)
+        }
+    }
+}
+
+private struct SplitTerminalView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        let workspaces = model.config.workspaces
+        Group {
+            switch model.splitMode {
+            case .vertical:
+                VStack(spacing: 0) {
+                    ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
+                        if index > 0 {
+                            splitDivider
+                        }
+                        SplitTerminalPane(model: model, workspace: workspace)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            case .horizontal:
+                HStack(spacing: 0) {
+                    ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
+                        if index > 0 {
+                            splitDivider
+                        }
+                        SplitTerminalPane(model: model, workspace: workspace)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            case .off:
+                EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var splitDivider: some View {
+        if model.splitMode == .vertical {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+        } else {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(width: 1)
+        }
+    }
+}
+
+private struct SplitTerminalPane: View {
+    @ObservedObject var model: AppModel
+    let workspace: Workspace
+
+    var body: some View {
+        let session = model.session(for: workspace)
+        let selected = workspace.id == model.selectedWorkspaceID
+
+        VStack(spacing: 0) {
+            Button {
+                model.selectWorkspace(workspace.id)
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusColor(session?.status ?? .idle))
+                        .frame(width: 6, height: 6)
+                    Text(workspace.name)
+                        .font(.caption.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                    if let service = session?.service {
+                        Text(service.name)
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(
+                Color(nsColor: model.config.terminalSurfaceColor)
+                    .overlay(selected ? Color.accentColor.opacity(0.12) : Color.clear)
+            )
+            .help("切换到 \(workspace.name)")
+
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.7))
+                .frame(height: 1)
+
+            if let session {
+                TerminalPane(session: session, autoFocus: selected)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 22, weight: .light))
+                    Text("没有可显示的服务")
+                        .font(.caption)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
+            }
         }
     }
 }
@@ -508,11 +649,7 @@ private struct RuntimeMetricsInline: View {
                     text: RuntimeFormat.memory(session.metrics.memoryBytes)
                 )
                 if !session.metrics.listeningPorts.isEmpty {
-                    MetricItem(
-                        icon: "network",
-                        text: "端口 \(RuntimeFormat.ports(session.metrics.listeningPorts))"
-                    )
-                    .help("监听端口")
+                    PortLinksView(ports: session.metrics.listeningPorts)
                 }
             } else if session.isActive {
                 MetricItem(icon: "hourglass", text: "采样中…")
@@ -520,6 +657,70 @@ private struct RuntimeMetricsInline: View {
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
+    }
+}
+
+private struct PortLinksView: View {
+    let ports: [Int]
+    @State private var hoveredPort: Int?
+
+    private var visiblePorts: [Int] {
+        Array(ports.prefix(3))
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let first = visiblePorts.first {
+                Button {
+                    open(first)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "network")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                        Text("端口")
+                            .lineLimit(1)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(Text(verbatim: "打开 http://localhost:\(first)"))
+            }
+
+            ForEach(Array(visiblePorts.enumerated()), id: \.element) { index, port in
+                if index > 0 {
+                    Text(",")
+                        .foregroundStyle(.tertiary)
+                }
+                Button {
+                    open(port)
+                } label: {
+                    Text(String(port))
+                        .underline(hoveredPort == port)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    if hovering {
+                        hoveredPort = port
+                    } else if hoveredPort == port {
+                        hoveredPort = nil
+                    }
+                }
+                .help(Text(verbatim: "打开 http://localhost:\(port)"))
+            }
+
+            if ports.count > visiblePorts.count {
+                Text("+\(ports.count - visiblePorts.count)")
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func open(_ port: Int) {
+        guard let url = RuntimeFormat.localhostURL(for: port) else { return }
+        NSWorkspace.shared.open(url)
     }
 }
 
