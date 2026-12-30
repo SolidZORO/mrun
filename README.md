@@ -4,19 +4,13 @@
 
 <h1 align="center">mrun</h1>
 
-<p align="center"><strong>Multiple Run</strong> — 一个很薄的 macOS 多项目终端运行器</p>
+<p align="center"><strong>Multiple Run</strong> — 一个轻量的 macOS 多项目终端运行器</p>
 
 <p align="center">
-  <a href="https://github.com/SolidZORO/mrun/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/SolidZORO/mrun?label=download&color=00b341"></a>
+  <a href="https://github.com/SolidZORO/mrun/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/SolidZORO/mrun?label=download&color=00b341&cacheSeconds=300"></a>
+  <a href="https://github.com/SolidZORO/mrun/releases"><img alt="Version tag" src="https://img.shields.io/github/v/tag/SolidZORO/mrun?label=tag&color=00b341&cacheSeconds=300"></a>
   <a href="https://github.com/SolidZORO/mrun/actions/workflows/mrun-ci.yml"><img alt="CI" src="https://github.com/SolidZORO/mrun/actions/workflows/mrun-ci.yml/badge.svg"></a>
 </p>
-
-mrun 是 **Multiple Run** 的缩写：把多个需要同时开发的项目和服务，收进一个窗口里跑。
-上面是工具栏，下面是真正的终端。
-
-它不启动 `Terminal.app`，也不在终端外面套一层假的日志面板——每个服务都由 SwiftTerm
-直接承载一个 PTY，运行你配置的 `pnpm dev`、`pnpm dev:ssl` 或其他命令。因此它既有原生
-终端的完整输出和交互，又能像桌面应用一样管理标签、启停、状态和窗口。
 
 适合这样的日常：一个仓库里有 `web`、`api`、`admin` 好几个端，再加上别的项目，
 以前要开三个 Terminal 窗口来回切，现在只需要一个 `mrun.app`。
@@ -167,6 +161,15 @@ open dist/mrun.app
 关闭 zsh 的 job control，让子进程留在同一个进程组；停止时先发 `SIGTERM`，超时后对
 进程组发 `SIGKILL`，所以 `pnpm dev` 派生的 Node 子进程也会一起退出。
 
+## 工作原理
+
+mrun 是 **Multiple Run** 的缩写：把多个需要同时开发的项目和服务，收进一个窗口里跑。
+上面是工具栏，下面是真正的终端。
+
+它不启动 `Terminal.app`，也不在终端外面套一层假的日志面板——每个服务都由 SwiftTerm
+直接承载一个 PTY，运行你配置的 `pnpm dev`、`pnpm dev:ssl` 或其他命令。因此它既有原生
+终端的完整输出和交互，又能像桌面应用一样管理标签、启停、状态和窗口。
+
 ## 实现
 
 - `Sources/MRunCore`：配置模型、默认配置、JSON 持久化与容错。
@@ -213,8 +216,8 @@ swift test
   和供应用内更新检查使用的 `version.json`：
 
   ```bash
-  git tag v0.0.1
-  git push origin v0.0.1
+  git tag v0.1.0
+  git push origin v0.1.0
   ```
 
 `version.json` 的地址固定为：
@@ -227,11 +230,11 @@ https://github.com/SolidZORO/mrun/releases/latest/download/version.json
 
 ```json
 {
-  "version": "0.0.1",
-  "tag": "v0.0.1",
+  "version": "0.1.0",
+  "tag": "v0.1.0",
   "releasedAt": "2026-12-30T12:00:00Z",
   "downloadURL": "https://github.com/SolidZORO/mrun/releases/latest/download/mrun-macos-arm64.zip",
-  "releaseURL": "https://github.com/SolidZORO/mrun/releases/tag/v0.0.1",
+  "releaseURL": "https://github.com/SolidZORO/mrun/releases/tag/v0.1.0",
   "sha256": "…"
 }
 ```

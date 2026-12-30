@@ -178,6 +178,16 @@ private final class WindowTransparencyView: NSView {
     }
 }
 
+private enum TabStatusDotMetrics {
+    static let verticalOffset: CGFloat = {
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let lineHeight = font.ascender - font.descender + font.leading
+        let lineCenterFromTop = lineHeight / 2
+        let xHeightCenterFromTop = font.ascender + font.leading / 2 - font.xHeight / 2
+        return xHeightCenterFromTop - lineCenterFromTop
+    }()
+}
+
 private struct WorkspaceTabsView: View {
     @ObservedObject var model: AppModel
     let onAdd: () -> Void
@@ -231,6 +241,7 @@ private struct WorkspaceTabsView: View {
                     Circle()
                         .fill(Color.green)
                         .frame(width: 6, height: 6)
+                        .offset(y: TabStatusDotMetrics.verticalOffset)
                 }
                 Text(workspace.name)
                     .lineLimit(1)
