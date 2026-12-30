@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import MRunCore
 import SwiftUI
 
@@ -39,8 +40,19 @@ struct AboutView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 22)
-        .frame(width: 360, height: 390, alignment: .top)
+        .frame(width: 360, height: contentHeight, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var contentHeight: CGFloat {
+        switch updates.state {
+        case .checking, .downloading, .installing:
+            return 332
+        case .failed:
+            return 330
+        case .idle, .upToDate:
+            return 318
+        }
     }
 
     private var appIcon: some View {
@@ -56,23 +68,14 @@ struct AboutView: View {
         VStack(spacing: 9) {
             updateStatus
 
-            HStack(spacing: 8) {
-                Button {
-                    Task {
-                        await updates.checkForUpdates(userInitiated: true)
-                    }
-                } label: {
-                    Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+            Button {
+                Task {
+                    await updates.checkForUpdates(userInitiated: true)
                 }
-                .disabled(updates.isBusy)
-
-                if case .failed = updates.state {
-                    Button("打开发布页") {
-                        NSWorkspace.shared.open(AppMetadata.releasesURL)
-                    }
-                }
+            } label: {
+                Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
             }
-
+            .disabled(updates.isBusy)
         }
     }
 
@@ -80,7 +83,7 @@ struct AboutView: View {
     private var updateStatus: some View {
         switch updates.state {
         case .idle:
-            Text("启动时自动检查更新")
+            Text(updates.autoUpdateEnabled ? "启动时自动检查更新" : "自动更新已关闭，可在设置中开启")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .checking:
@@ -95,13 +98,26 @@ struct AboutView: View {
             Text("已是最新版本")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        case .downloading(let manifest):
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("正在下载更新 v\(manifest.normalizedVersion)…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        case .downloading(let manifest, let progress):
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    if let progress {
+                        Text("正在下载更新 v\(manifest.normalizedVersion)… \(Int((min(max(progress, 0), 1) * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("正在下载更新 v\(manifest.normalizedVersion)…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let progress {
+                    ProgressView(value: min(max(progress, 0), 1), total: 1)
+                        .progressViewStyle(.linear)
+                        .frame(width: 190)
+                }
             }
         case .installing(let manifest):
             HStack(spacing: 6) {
@@ -118,7 +134,8 @@ struct AboutView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .lineLimit(3)
+                .lineLimit(2)
+                .help(message)
         }
     }
 }
@@ -129,6 +146,7 @@ final class AboutWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
     private var hostingController: NSHostingController<AnyView>?
+    private var stateCancellable: AnyCancellable?
 
     func show(updateController: UpdateController, colorScheme: ColorScheme?) {
         let content = AnyView(
@@ -154,8 +172,32 @@ final class AboutWindowController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(nil)
+        stateCancellable = updateController.$state
+            .sink { [weak self] state in
+                self?.resize(for: state)
+            }
         DispatchQueue.main.async { [weak self] in
             self?.window?.makeFirstResponder(nil)
         }
+    }
+
+    private func resize(for state: UpdateController.State) {
+        guard let window else { return }
+        let targetHeight: CGFloat
+        switch state {
+        case .checking, .downloading, .installing:
+            targetHeight = 332
+        case .failed:
+            targetHeight = 330
+        case .idle, .upToDate:
+            targetHeight = 318
+        }
+        let currentHeight = window.contentRect(forFrameRect: window.frame).height
+        let delta = targetHeight - currentHeight
+        guard abs(delta) > 0.5 else { return }
+        var frame = window.frame
+        frame.origin.y -= delta
+        frame.size.height += delta
+        window.setFrame(frame, display: true, animate: true)
     }
 }

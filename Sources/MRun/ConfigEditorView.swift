@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 private enum SettingsSection: Hashable {
     case appearance
+    case updates
     case workspace(UUID)
 }
 
@@ -124,11 +125,12 @@ struct ConfigEditorView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("外观")
+            Text("通用")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
 
             appearanceRow
+            updatesRow
 
             Divider()
                 .padding(.vertical, 2)
@@ -191,6 +193,29 @@ struct ConfigEditorView: View {
         .buttonStyle(.plain)
     }
 
+    private var updatesRow: some View {
+        let selected = selectedSection == .updates
+        return Button {
+            selectedSection = .updates
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                Text("软件更新")
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private func workspaceRow(_ workspace: Workspace) -> some View {
         let selected = selectedSection == .workspace(workspace.id)
         return Button {
@@ -223,6 +248,8 @@ struct ConfigEditorView: View {
         switch selectedSection {
         case .appearance:
             AppearanceEditor(draft: $draft)
+        case .updates:
+            UpdateSettingsEditor(draft: $draft)
         case .workspace:
             if let index = selectedWorkspaceIndex {
                 WorkspaceEditor(
@@ -311,6 +338,53 @@ struct ConfigEditorView: View {
         cleaned.normalizeSelections()
         onSave(cleaned)
         dismiss()
+    }
+}
+
+private struct UpdateSettingsEditor: View {
+    @Binding var draft: AppConfig
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("软件更新")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text("mrun 会从 GitHub Releases 获取新版本。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Toggle(isOn: $draft.autoUpdate) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("自动更新")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("启动时检查新版本，发现后提示下载安装；下载过程会显示进度，安装完成后自动重启并恢复运行中的服务。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+
+                Text("关闭后不再自动检查新版本，仍可在「关于 mrun」里手动检查更新。在更新提示里点击「不再提醒」也会自动关闭这个开关。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(18)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 

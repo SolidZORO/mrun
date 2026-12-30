@@ -64,6 +64,10 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) {
+                UpdateProgressBanner(updates: updates)
+                    .padding(.top, 10)
+            }
         }
         .frame(minWidth: 920, minHeight: 560)
         .background(WindowTransparencyConfigurator(transparent: model.isWindowTransparent))
@@ -72,8 +76,15 @@ struct ContentView: View {
             updates.prepareForRelaunch = { [model] in
                 model.prepareForUpdateRelaunch()
             }
+            updates.disableAutoUpdate = { [model] in
+                model.setAutoUpdate(false)
+            }
+            updates.autoUpdateEnabled = model.config.autoUpdate
             model.resumeAfterUpdateIfNeeded()
             updates.startAutomaticChecks()
+        }
+        .onChange(of: model.config.autoUpdate) { _, enabled in
+            updates.autoUpdateEnabled = enabled
         }
         .onChange(of: colorScheme) { _, _ in
             DispatchQueue.main.async {
@@ -131,6 +142,69 @@ struct ContentView: View {
             return
         }
         editorRequest = EditorRequest(config: draft, workspaceID: targetWorkspaceID)
+    }
+}
+
+private struct UpdateProgressBanner: View {
+    @ObservedObject var updates: UpdateController
+
+    var body: some View {
+        Group {
+            switch updates.state {
+            case .downloading(let manifest, let progress):
+                banner(
+                    title: "正在下载更新 v\(manifest.normalizedVersion)",
+                    progress: progress
+                )
+            case .installing(let manifest):
+                banner(
+                    title: "正在安装更新 v\(manifest.normalizedVersion)，即将重启…",
+                    progress: nil
+                )
+            default:
+                EmptyView()
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func banner(title: String, progress: Double?) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(Color.accentColor)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let progress {
+                        Text("\(Int((min(max(progress, 0), 1) * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let progress {
+                    ProgressView(value: min(max(progress, 0), 1), total: 1)
+                        .progressViewStyle(.linear)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(width: 360)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
     }
 }
 

@@ -84,6 +84,12 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func setAutoUpdate(_ enabled: Bool) {
+        guard config.autoUpdate != enabled else { return }
+        config.autoUpdate = enabled
+        persist()
+    }
+
     func reapplySystemTerminalTheme() {
         guard config.terminalTheme == .system else { return }
         for session in sessions.values {

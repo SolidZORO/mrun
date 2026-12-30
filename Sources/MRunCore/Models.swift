@@ -35,6 +35,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var terminalBackgroundOpacity: Double?
     public var terminalFontSize: Int
     public var splitMode: SplitMode
+    public var autoUpdate: Bool
     public var workspaces: [Workspace]
 
     public init(
@@ -45,6 +46,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         terminalBackgroundOpacity: Double? = nil,
         terminalFontSize: Int = AppConfig.defaultTerminalFontSize,
         splitMode: SplitMode = .off,
+        autoUpdate: Bool = true,
         workspaces: [Workspace] = []
     ) {
         self.version = version
@@ -54,6 +56,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.terminalBackgroundOpacity = terminalBackgroundOpacity
         self.terminalFontSize = terminalFontSize
         self.splitMode = splitMode
+        self.autoUpdate = autoUpdate
         self.workspaces = workspaces
     }
 
@@ -65,6 +68,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case terminalBackgroundOpacity
         case terminalFontSize
         case splitMode
+        case autoUpdate
         case workspaces
     }
 
@@ -92,6 +96,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
             SplitMode.self,
             forKey: .splitMode
         ) ?? .off
+        autoUpdate = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .autoUpdate
+        ) ?? true
         workspaces = try container.decode([Workspace].self, forKey: .workspaces)
     }
 

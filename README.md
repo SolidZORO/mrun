@@ -41,9 +41,10 @@
 - **透明只作用于终端内容**：终端背景可透明透出后面的窗口，但工具栏、四周 5px 留白和
   圆角跟随同一终端底色；5px 留白属于终端内边距，不会出现割裂的深色边框。
 - **字体大小**：10–24 pt 可调，默认 12 pt；保存后立即应用到所有标签的终端。
-- **静默自动更新**：启动时及每隔数小时读取 GitHub Releases 的 `version.json`，发现新版本
-  会自动下载、校验 SHA-256、替换应用并重启；重启后恢复更新前正在运行的服务。应用菜单里
-  也可以手动「检查更新…」。
+- **自动更新**：默认开启。启动时及每隔数小时读取 GitHub Releases 的 `version.json`，
+  发现新版本会弹窗提示；点击「立即更新」后显示下载百分比进度，校验 SHA-256、替换应用并
+  重启，重启后恢复更新前正在运行的服务。点击「稍后」本次不再打扰；点击「不再提醒」会
+  关闭 `设置 → 软件更新` 里的自动更新开关。应用菜单里也可以手动「检查更新…」。
 - **关于 mrun**：应用菜单「关于 mrun」显示版本号、版权信息和项目 GitHub 地址。
 - **原生、轻量**：SwiftUI + SwiftTerm，无 Electron、无 WebView；打包产物就是
   `mrun.app`。
@@ -93,7 +94,7 @@ open dist/mrun.app
    - `↻` 重启当前标签里已勾选的服务。
    - `■` 停止当前标签里的全部服务。
 4. 点击齿轮进入设置。默认停在当前标签的编辑页（标签名称自动获得焦点），
-   点左侧「终端外观」才切换到主题、透明度和字体大小。
+   点左侧「终端外观」才切换到主题、透明度和字体大小；「软件更新」里可以开关自动更新。
 5. 关闭主窗口即退出应用，并清理全部服务进程。
 
 应用启动时只恢复标签和勾选状态，不会自动把所有服务跑起来；按需点 `▶` 即可。
@@ -137,6 +138,7 @@ open dist/mrun.app
   "terminalTheme": "monokai",
   "terminalBackgroundOpacity": 0.75,
   "terminalFontSize": 12,
+  "autoUpdate": true,
   "workspaces": [
     {
       "id": "WORKSPACE-UUID",
@@ -158,6 +160,8 @@ open dist/mrun.app
 - `terminalTheme`：`monokai`、`matrix` 或 `system`；旧配置省略时默认 `monokai`。
 - `terminalBackgroundOpacity`：可选，范围 `0.15`–`1`；省略时跟随当前主题默认透明度。
 - `terminalFontSize`：可选，范围 `10`–`24`，省略时默认 `12`。
+- `autoUpdate`：可选，默认 `true`；启动时自动检查新版本并提示更新。设为 `false` 后不再
+  自动检查，仍可在「关于 mrun」里手动检查。
 - `directory` 支持 `~`；应用内也可用文件夹选择器设置。
 - 如果配置文件损坏，原文件会备份为 `config.invalid-时间.json`，再生成可用配置。
 
@@ -187,11 +191,11 @@ mrun 是 **Multiple Run** 的缩写：把多个需要同时开发的项目和服
 - `Sources/MRun/TerminalTheme+SwiftTerm.swift`：主题查找、透明度覆盖、`Matrix` 和系统配色。
 - `Sources/MRun/ProcessMetrics.swift`：进程组 CPU / 内存 / 进程数 / 监听端口采样与格式化。
 - `Sources/MRun/AppModel.swift`：标签、服务选择、会话和配置协调。
-- `Sources/MRun/UpdateController.swift`：读取 GitHub Releases 的 `version.json`，静默下载
-  并安装更新，完成后自动重启。
+- `Sources/MRun/UpdateController.swift`：读取 GitHub Releases 的 `version.json`，启动检查
+  并弹窗提示，带下载进度地安装更新，完成后自动重启。
 - `Sources/MRun/AboutView.swift`：关于窗口（版本、版权信息、GitHub 地址与更新检查）。
 - `Sources/MRun/ContentView.swift`：顶部单行工具栏、终端透明区域与不透明边框布局。
-- `Sources/MRun/ConfigEditorView.swift`：设置窗口（标签与服务、终端外观、字体大小）。
+- `Sources/MRun/ConfigEditorView.swift`：设置窗口（标签与服务、终端外观、字体大小、软件更新）。
 - `scripts/build-app.sh`：编译 release、组装 `dist/mrun.app`、复制主题并签名。
 - `scripts/gen-icon.swift` / `scripts/gen-icon.sh`：生成黑底 Matrix 绿图标与 `.icns`。
 - `themes/Monokai.terminal`：随仓库附带的 Monokai 终端主题。
