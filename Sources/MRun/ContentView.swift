@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import MRunCore
 import SwiftUI
 
@@ -90,6 +91,20 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 model.reapplySystemTerminalTheme()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mrunNewWorkspace)) { _ in
+            guard editorRequest == nil else { return }
+            openEditor(addingWorkspace: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mrunOpenSettings)) { _ in
+            guard editorRequest == nil else { return }
+            if let workspaceID = model.selectedWorkspaceID {
+                openEditor(workspaceID: workspaceID)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mrunCycleSplitMode)) { _ in
+            guard editorRequest == nil else { return }
+            model.cycleSplitMode()
         }
         .sheet(item: $editorRequest) { request in
             ConfigEditorView(
@@ -286,7 +301,7 @@ private struct WorkspaceTabsView: View {
                     .frame(width: 16, height: 16)
             }
             .buttonStyle(.borderless)
-            .help("添加项目标签")
+            .help("添加项目标签 (⌘N)")
             .accessibilityLabel("添加项目标签")
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -318,7 +333,7 @@ private struct WorkspaceTabsView: View {
                     .frame(width: 16, height: 16)
             }
             .buttonStyle(.borderless)
-            .help("设置")
+            .help("设置 (⌘,)")
             .accessibilityLabel("设置")
         }
         .padding(.horizontal, 10)
@@ -333,11 +348,11 @@ private struct WorkspaceTabsView: View {
     private var splitHelpText: String {
         switch model.splitMode {
         case .off:
-            return "分列：关闭（点击切换为竖排）"
+            return "分列：关闭（点击或 ⌘\\ 切换为竖排）"
         case .vertical:
-            return "分列：竖排（点击切换为横排）"
+            return "分列：竖排（点击或 ⌘\\ 切换为横排）"
         case .horizontal:
-            return "分列：横排（点击取消）"
+            return "分列：横排（点击或 ⌘\\ 取消）"
         }
     }
 

@@ -61,6 +61,8 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertNil(config.terminalBackgroundOpacity)
         XCTAssertEqual(config.terminalFontSize, AppConfig.defaultTerminalFontSize)
         XCTAssertEqual(AppConfig.defaultTerminalFontSize, 12)
+        XCTAssertEqual(AppConfig.minimumTerminalFontSize, 5)
+        XCTAssertEqual(AppConfig.maximumTerminalFontSize, 20)
         XCTAssertEqual(config.splitMode, .off)
         XCTAssertTrue(config.autoUpdate)
     }

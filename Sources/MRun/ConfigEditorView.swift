@@ -660,7 +660,10 @@ private struct ThemePreview: View {
     let fontSize: Int
 
     private var previewFontSize: CGFloat {
-        min(max(CGFloat(fontSize), 9), 17)
+        min(
+            max(CGFloat(fontSize), CGFloat(AppConfig.minimumTerminalFontSize)),
+            CGFloat(AppConfig.maximumTerminalFontSize)
+        )
     }
 
     private var colors: [SwiftUI.Color] {
@@ -707,7 +710,7 @@ private struct ThemePreview: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 92)
+        .frame(minHeight: 92)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)

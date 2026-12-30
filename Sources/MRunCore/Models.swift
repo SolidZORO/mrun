@@ -25,8 +25,8 @@ public enum SplitMode: String, Codable, CaseIterable, Sendable {
 
 public struct AppConfig: Codable, Equatable, Sendable {
     public static let defaultTerminalFontSize = 12
-    public static let minimumTerminalFontSize = 10
-    public static let maximumTerminalFontSize = 24
+    public static let minimumTerminalFontSize = 5
+    public static let maximumTerminalFontSize = 20
 
     public var version: Int
     public var selectedWorkspaceID: UUID?
