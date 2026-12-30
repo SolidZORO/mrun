@@ -4,11 +4,10 @@
 
 <h1 align="center">mrun</h1>
 
-<p align="center"><strong>Multiple Run</strong> — 一个轻量的 macOS 多项目终端运行器</p>
+<p align="center"><strong>Multiple Run</strong> — macOS 多项目一键运行终端</p>
 
 <p align="center">
   <a href="https://github.com/SolidZORO/mrun/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/SolidZORO/mrun?label=download&color=00b341&cacheSeconds=300"></a>
-  <a href="https://github.com/SolidZORO/mrun/releases"><img alt="Version tag" src="https://img.shields.io/github/v/tag/SolidZORO/mrun?label=tag&color=00b341&cacheSeconds=300"></a>
   <a href="https://github.com/SolidZORO/mrun/actions/workflows/mrun-ci.yml"><img alt="CI" src="https://github.com/SolidZORO/mrun/actions/workflows/mrun-ci.yml/badge.svg"></a>
 </p>
 

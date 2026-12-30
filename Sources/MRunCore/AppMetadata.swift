@@ -3,7 +3,7 @@ import Foundation
 public enum AppMetadata {
     public static let fallbackVersion = "0.1.0"
     public static let author = "SolidZORO"
-    public static let copyright = "© 2027 by Jason Feng <solidzoro#live.com>"
+    public static let copyright = "© 2027 by Jason Feng"
     public static let githubURL = URL(string: "https://github.com/SolidZORO/mrun")!
     public static let releasesURL = URL(string: "https://github.com/SolidZORO/mrun/releases")!
     public static let versionManifestURL = URL(

@@ -15,7 +15,7 @@ struct AboutView: View {
                 Text("v\(updates.currentVersion)")
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
-                Text("Multiple Run — 多项目终端运行器")
+                Text("macOS 多项目一键运行终端")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }

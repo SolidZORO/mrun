@@ -29,7 +29,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>© 2027 by Jason Feng &lt;solidzoro#live.com&gt;</string>
+    <string>© 2027 by Jason Feng</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

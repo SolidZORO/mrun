@@ -34,7 +34,7 @@ final class UpdateManifestTests: XCTestCase {
 
     func testAppMetadataHasPublicProjectLinks() {
         XCTAssertEqual(AppMetadata.author, "SolidZORO")
-        XCTAssertEqual(AppMetadata.copyright, "© 2027 by Jason Feng <solidzoro#live.com>")
+        XCTAssertEqual(AppMetadata.copyright, "© 2027 by Jason Feng")
         XCTAssertEqual(AppMetadata.githubURL.absoluteString, "https://github.com/SolidZORO/mrun")
         XCTAssertEqual(
             AppMetadata.versionManifestURL.absoluteString,
