@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Foundation
 import MRunCore
 import SwiftTerm
@@ -16,11 +17,11 @@ enum SessionStatus: Equatable {
     var label: String {
         switch self {
         case .idle:
-            return "未运行"
+            return L10n.t("未运行", "Idle")
         case .running:
-            return "运行中"
+            return L10n.t("运行中", "Running")
         case .stopping:
-            return "正在停止"
+            return L10n.t("正在停止", "Stopping")
         case .failed(let message):
             return message
         }
@@ -62,23 +63,71 @@ final class TerminalRegistry {
     }
 }
 
+struct SessionOptions: Equatable, Sendable {
+    var fontFamily: String?
+    var fontSize: Int = AppConfig.defaultTerminalFontSize
+    var lineHeight: Double = AppConfig.defaultTerminalLineHeight
+    var letterSpacing: Double = AppConfig.defaultTerminalLetterSpacing
+    var ligatures: Bool = true
+    var copyOnSelect: Bool = false
+    var pasteConfirmation: Bool = false
+    var loggingEnabled: Bool = false
+    var autoOpenBrowserOnPort: Bool = false
+    var notifyOnCrash: Bool = true
+    var resourceAlertsEnabled: Bool = true
+    var cpuAlertThreshold: Double = AppConfig.defaultCPUAlertThreshold
+    var memoryAlertThresholdMB: Double = AppConfig.defaultMemoryAlertThresholdMB
+
+    init(config: AppConfig = AppConfig()) {
+        fontFamily = config.terminalFontFamily
+        fontSize = config.effectiveTerminalFontSize
+        lineHeight = config.effectiveTerminalLineHeight
+        letterSpacing = config.effectiveTerminalLetterSpacing
+        ligatures = config.terminalLigatures
+        copyOnSelect = config.copyOnSelect
+        pasteConfirmation = config.pasteConfirmation
+        loggingEnabled = config.terminalLoggingEnabled
+        autoOpenBrowserOnPort = config.autoOpenBrowserOnPort
+        notifyOnCrash = config.notifyOnCrash
+        resourceAlertsEnabled = config.resourceAlertsEnabled
+        cpuAlertThreshold = config.effectiveCPUAlertThreshold
+        memoryAlertThresholdMB = config.effectiveMemoryAlertThresholdMB
+    }
+}
+
 @MainActor
-final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalViewDelegate {
+final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalViewDelegate, NSMenuDelegate {
     @Published private(set) var status: SessionStatus = .idle
     @Published private(set) var pid: pid_t?
     @Published private(set) var startedAt: Date?
     @Published private(set) var metrics: SessionMetrics = .empty
+    @Published private(set) var resourceHistory: [ResourceSample] = []
+    @Published private(set) var portConflict: PortConflictDetector.Conflict?
+    @Published private(set) var searchMatchIndex: Int = 0
+    @Published private(set) var searchMatchTotal: Int = 0
+    @Published private(set) var cpuAlertActive = false
+    @Published private(set) var memoryAlertActive = false
+    @Published private(set) var logFileURL: URL?
 
     private(set) var service: Service
-    let terminalView: LocalProcessTerminalView
+    private(set) var workspaceName: String
+    private(set) var workspaceEnvironment: [EnvironmentEntry]
+    let terminalView: MRunTerminalView
 
     private var pendingRestart = false
     private var stopRequested = false
     private var escalationTask: Task<Void, Never>?
     private var metricsTask: Task<Void, Never>?
+    private var outputFlushTask: Task<Void, Never>?
     private var theme: TerminalTheme
     private var backgroundOpacity: Double?
-    private var fontSize: Int
+    private var options: SessionOptions
+    private var lastLoggedLength = 0
+    private var lastConflictSignature: String?
+    private var hasAutoOpenedBrowser = false
+    private var lastAlertAt: [String: Date] = [:]
+    private var searchQuery = ""
+    private var searchCaseSensitive = false
 
     var isActive: Bool {
         status.isActive
@@ -86,48 +135,116 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
 
     init(
         service: Service,
+        workspaceName: String = "",
+        workspaceEnvironment: [EnvironmentEntry] = [],
         theme: TerminalTheme,
+        fontSize: Int? = nil,
         backgroundOpacity: Double? = nil,
-        fontSize: Int = AppConfig.defaultTerminalFontSize
+        options: SessionOptions = SessionOptions()
     ) {
+        var resolvedOptions = options
+        if let fontSize {
+            resolvedOptions.fontSize = fontSize
+        }
         self.service = service
+        self.workspaceName = workspaceName
+        self.workspaceEnvironment = workspaceEnvironment
         self.theme = theme
         self.backgroundOpacity = backgroundOpacity
-        self.fontSize = min(
-            max(fontSize, AppConfig.minimumTerminalFontSize),
-            AppConfig.maximumTerminalFontSize
-        )
-        self.terminalView = LocalProcessTerminalView(frame: .zero)
+        self.options = resolvedOptions
+        self.terminalView = MRunTerminalView(frame: .zero)
         super.init()
 
         terminalView.processDelegate = self
-        terminalView.font = NSFont.monospacedSystemFont(
-            ofSize: CGFloat(self.fontSize),
-            weight: .regular
-        )
         applyTheme(theme, backgroundOpacity: backgroundOpacity)
+        applyOptions(resolvedOptions)
+        buildContextMenu()
         terminalView.feed(text: welcomeText())
+        terminalView.setProcessOutputHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleOutputFlush()
+            }
+        }
         TerminalRegistry.shared.register(self)
     }
 
-    func update(service: Service) {
+    func update(
+        service: Service,
+        workspaceName: String,
+        workspaceEnvironment: [EnvironmentEntry]
+    ) {
         let wasEnabled = self.service.enabled
         self.service = service
+        self.workspaceName = workspaceName
+        self.workspaceEnvironment = workspaceEnvironment
         if wasEnabled && !service.enabled {
             stop()
         }
     }
 
-    func applyFontSize(_ size: Int) {
-        let clamped = min(
-            max(size, AppConfig.minimumTerminalFontSize),
+    func applyOptions(_ options: SessionOptions) {
+        self.options = options
+        let size = min(
+            max(options.fontSize, AppConfig.minimumTerminalFontSize),
             AppConfig.maximumTerminalFontSize
         )
-        fontSize = clamped
-        terminalView.font = NSFont.monospacedSystemFont(
-            ofSize: CGFloat(clamped),
-            weight: .regular
+        terminalView.font = Self.makeFont(
+            family: options.fontFamily,
+            size: CGFloat(size),
+            letterSpacing: options.letterSpacing,
+            ligatures: options.ligatures
         )
+        terminalView.lineSpacing = CGFloat(
+            min(
+                max(options.lineHeight, AppConfig.minimumTerminalLineHeight),
+                AppConfig.maximumTerminalLineHeight
+            )
+        )
+        terminalView.copyOnSelect = options.copyOnSelect ? .clipboard : .off
+        terminalView.pasteConfirmationEnabled = options.pasteConfirmation
+        if options.loggingEnabled {
+            prepareLogFileIfNeeded()
+        } else {
+            logFileURL = nil
+        }
+    }
+
+    func applyFontSize(_ size: Int) {
+        var next = options
+        next.fontSize = size
+        applyOptions(next)
+    }
+
+    static func makeFont(
+        family: String?,
+        size: CGFloat,
+        letterSpacing: Double,
+        ligatures: Bool
+    ) -> NSFont {
+        let base: NSFont
+        if let family, !family.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let named = NSFont(name: family, size: size) {
+            base = named
+        } else {
+            base = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+
+        var descriptor = base.fontDescriptor
+        let feature: [NSFontDescriptor.FeatureKey: Any] = [
+            .typeIdentifier: NSNumber(value: kLigaturesType),
+            .selectorIdentifier: NSNumber(
+                value: ligatures ? kCommonLigaturesOnSelector : kCommonLigaturesOffSelector
+            ),
+        ]
+        descriptor = descriptor.addingAttributes([.featureSettings: [feature]])
+
+        if abs(letterSpacing) > 0.001, size > 0 {
+            let scale = max(0.5, 1 + CGFloat(letterSpacing) / size)
+            var transform = AffineTransform.identity
+            transform.scale(x: scale, y: 1)
+            descriptor = descriptor.withMatrix(transform)
+        }
+        return NSFont(descriptor: descriptor, size: size) ?? base
     }
 
     func applyTheme(_ theme: TerminalTheme, backgroundOpacity: Double? = nil) {
@@ -175,7 +292,9 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         pendingRestart = true
         stopRequested = true
         status = .stopping
-        terminalView.feed(text: "\r\n\u{001B}[33m[mrun] 正在重启 \(service.name)…\u{001B}[0m\r\n")
+        terminalView.feed(
+            text: "\r\n\u{001B}[33m[mrun] \(L10n.t("正在重启", "Restarting")) \(service.name)…\u{001B}[0m\r\n"
+        )
         sendTerminationSignal()
         scheduleEscalation()
     }
@@ -189,7 +308,9 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         }
 
         status = .stopping
-        terminalView.feed(text: "\r\n\u{001B}[33m[mrun] 正在停止 \(service.name)…\u{001B}[0m\r\n")
+        terminalView.feed(
+            text: "\r\n\u{001B}[33m[mrun] \(L10n.t("正在停止", "Stopping")) \(service.name)…\u{001B}[0m\r\n"
+        )
         sendTerminationSignal()
         scheduleEscalation()
     }
@@ -206,6 +327,7 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
     func shutdownSynchronously() {
         escalationTask?.cancel()
         metricsTask?.cancel()
+        outputFlushTask?.cancel()
         pendingRestart = false
         stopRequested = true
         guard isActive else { return }
@@ -216,6 +338,159 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         signalProcessGroup(SIGKILL)
     }
 
+    // MARK: - Terminal actions
+
+    func clearTerminal() {
+        terminalView.feed(text: "\u{001B}[2J\u{001B}[H\u{001B}[3J")
+        terminalView.clearScrollback()
+        clearSearch()
+    }
+
+    @discardableResult
+    func copyLogToPasteboard() -> Bool {
+        let text = currentPlainText()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        return true
+    }
+
+    func search(_ query: String, caseSensitive: Bool) {
+        searchQuery = query
+        searchCaseSensitive = caseSensitive
+        guard !query.isEmpty else {
+            clearSearch()
+            return
+        }
+        let options = SearchOptions(caseSensitive: caseSensitive, regex: false, wholeWord: false)
+        _ = terminalView.findNext(query, options: options)
+        updateSearchSummary(options: options)
+    }
+
+    func findNextMatch() {
+        guard !searchQuery.isEmpty else { return }
+        let options = SearchOptions(caseSensitive: searchCaseSensitive, regex: false, wholeWord: false)
+        _ = terminalView.findNext(searchQuery, options: options)
+        updateSearchSummary(options: options)
+    }
+
+    func findPreviousMatch() {
+        guard !searchQuery.isEmpty else { return }
+        let options = SearchOptions(caseSensitive: searchCaseSensitive, regex: false, wholeWord: false)
+        _ = terminalView.findPrevious(searchQuery, options: options)
+        updateSearchSummary(options: options)
+    }
+
+    func clearSearch() {
+        searchQuery = ""
+        searchMatchIndex = 0
+        searchMatchTotal = 0
+        terminalView.clearSearch()
+    }
+
+    private func updateSearchSummary(options: SearchOptions) {
+        let summary = terminalView.searchMatchSummary(searchQuery, options: options)
+        searchMatchIndex = summary.index
+        searchMatchTotal = summary.total
+    }
+
+    // MARK: - Context menu
+
+    private func buildContextMenu() {
+        let menu = NSMenu()
+        menu.delegate = self
+        terminalView.menu = menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let hasSelection = !(terminalView.getSelection() ?? "").isEmpty
+
+        addMenuItem(
+            to: menu,
+            title: L10n.t("复制", "Copy"),
+            action: #selector(copySelectionFromMenu),
+            enabled: hasSelection
+        )
+        addMenuItem(
+            to: menu,
+            title: L10n.t("粘贴", "Paste"),
+            action: #selector(pasteFromMenu),
+            enabled: true
+        )
+        addMenuItem(
+            to: menu,
+            title: L10n.t("全选", "Select All"),
+            action: #selector(selectAllFromMenu),
+            enabled: true
+        )
+        menu.addItem(.separator())
+        addMenuItem(
+            to: menu,
+            title: L10n.t("查找…", "Find…"),
+            action: #selector(findFromMenu),
+            enabled: true
+        )
+        addMenuItem(
+            to: menu,
+            title: L10n.t("清屏", "Clear"),
+            action: #selector(clearFromMenu),
+            enabled: true
+        )
+        addMenuItem(
+            to: menu,
+            title: L10n.t("复制服务日志", "Copy Service Log"),
+            action: #selector(copyLogFromMenu),
+            enabled: true
+        )
+        menu.addItem(.separator())
+        addMenuItem(
+            to: menu,
+            title: L10n.t("在 Finder 中打开目录", "Reveal in Finder"),
+            action: #selector(revealDirectoryFromMenu),
+            enabled: true
+        )
+    }
+
+    private func addMenuItem(to menu: NSMenu, title: String, action: Selector, enabled: Bool) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.isEnabled = enabled
+        menu.addItem(item)
+    }
+
+    @objc private func copySelectionFromMenu() {
+        terminalView.copy(self)
+    }
+
+    @objc private func pasteFromMenu() {
+        terminalView.paste(self)
+    }
+
+    @objc private func selectAllFromMenu() {
+        terminalView.selectAll(self)
+    }
+
+    @objc private func findFromMenu() {
+        NotificationCenter.default.post(name: .mrunSearchTerminal, object: nil)
+    }
+
+    @objc private func clearFromMenu() {
+        clearTerminal()
+    }
+
+    @objc private func copyLogFromMenu() {
+        _ = copyLogToPasteboard()
+    }
+
+    @objc private func revealDirectoryFromMenu() {
+        let directory = NSString(string: service.directory).expandingTildeInPath
+        NSWorkspace.shared.open(URL(fileURLWithPath: directory, isDirectory: true))
+    }
+
+    // MARK: - Launching
+
     private func startNow() {
         escalationTask?.cancel()
         escalationTask = nil
@@ -223,26 +498,43 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         stopRequested = false
         metricsTask?.cancel()
         metricsTask = nil
+        outputFlushTask?.cancel()
+        outputFlushTask = nil
         pid = nil
         metrics = .empty
+        resourceHistory = []
+        portConflict = nil
+        lastConflictSignature = nil
+        cpuAlertActive = false
+        memoryAlertActive = false
+        hasAutoOpenedBrowser = false
+        lastLoggedLength = 0
+        lastAlertAt = [:]
+        clearSearch()
 
         let directory = NSString(string: service.directory).expandingTildeInPath
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
               isDirectory.boolValue else {
-            fail("目录不存在：\(directory)")
+            fail("\(L10n.t("目录不存在", "Directory not found"))：\(directory)")
             return
         }
 
         let command = service.command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty else {
-            fail("命令为空")
+            fail(L10n.t("命令为空", "Command is empty"))
             return
         }
 
         terminalView.feed(
             text: "\r\n\u{001B}[36m[mrun] ▶ \(command)\u{001B}[0m\r\n"
         )
+        if options.loggingEnabled {
+            prepareLogFileIfNeeded()
+            appendLog(
+                "\n\n===== \(ISO8601DateFormatter().string(from: Date())) · \(service.name) · \(command) =====\n"
+            )
+        }
         status = .running
         startedAt = Date()
 
@@ -250,7 +542,10 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         terminalView.startProcess(
             executable: "/bin/zsh",
             args: ["-ilc", script],
-            environment: TerminalRuntime.environment(),
+            environment: TerminalRuntime.environment(
+                workspaceEnvironment: workspaceEnvironment,
+                serviceEnvironment: service.environment
+            ),
             currentDirectory: directory
         )
         applyTheme(theme, backgroundOpacity: backgroundOpacity)
@@ -283,10 +578,79 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
                       self.isActive else {
                     return
                 }
-                self.metrics = sample
+                self.handleMetrics(sample)
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
+    }
+
+    private func handleMetrics(_ sample: SessionMetrics) {
+        metrics = sample
+        let resourceSample = ResourceSample(
+            timestamp: Date(),
+            cpuPercent: sample.cpuPercent,
+            memoryBytes: sample.memoryBytes
+        )
+        resourceHistory.append(resourceSample)
+        if resourceHistory.count > 120 {
+            resourceHistory.removeFirst(resourceHistory.count - 120)
+        }
+
+        if options.autoOpenBrowserOnPort, !hasAutoOpenedBrowser,
+           let port = sample.listeningPorts.first(where: { ![9229, 9230].contains($0) }),
+           let url = RuntimeFormat.localhostURL(for: port) {
+            hasAutoOpenedBrowser = true
+            NSWorkspace.shared.open(url)
+        }
+
+        guard options.resourceAlertsEnabled, sample.processCount > 0 else {
+            if sample.processCount == 0 {
+                cpuAlertActive = false
+                memoryAlertActive = false
+            }
+            return
+        }
+
+        let alerts = ResourceAlertEvaluator.evaluate(
+            cpuPercent: sample.cpuPercent,
+            memoryBytes: sample.memoryBytes,
+            cpuThreshold: options.cpuAlertThreshold,
+            memoryThresholdMB: options.memoryAlertThresholdMB
+        )
+        let cpuHigh = alerts.contains { if case .cpu = $0 { return true } else { return false } }
+        let memoryHigh = alerts.contains { if case .memoryMB = $0 { return true } else { return false } }
+
+        if cpuHigh && !cpuAlertActive {
+            notifyResourceAlert(
+                key: "cpu",
+                title: L10n.t("\(service.name) CPU 占用过高", "\(service.name) High CPU"),
+                body: L10n.t(
+                    "当前 CPU \(RuntimeFormat.cpu(sample.cpuPercent))，超过阈值 \(Int(options.cpuAlertThreshold))%。",
+                    "CPU usage \(RuntimeFormat.cpu(sample.cpuPercent)) exceeded \(Int(options.cpuAlertThreshold))%."
+                )
+            )
+        }
+        if memoryHigh && !memoryAlertActive {
+            notifyResourceAlert(
+                key: "memory",
+                title: L10n.t("\(service.name) 内存占用过高", "\(service.name) High Memory"),
+                body: L10n.t(
+                    "当前内存 \(RuntimeFormat.memory(sample.memoryBytes))，超过阈值 \(Int(options.memoryAlertThresholdMB)) MB。",
+                    "Memory usage \(RuntimeFormat.memory(sample.memoryBytes)) exceeded \(Int(options.memoryAlertThresholdMB)) MB."
+                )
+            )
+        }
+        cpuAlertActive = cpuHigh
+        memoryAlertActive = memoryHigh
+    }
+
+    private func notifyResourceAlert(key: String, title: String, body: String) {
+        let now = Date()
+        if let last = lastAlertAt[key], now.timeIntervalSince(last) < 300 {
+            return
+        }
+        lastAlertAt[key] = now
+        SystemNotifier.notify(title: title, body: body)
     }
 
     private func signalProcessGroup(_ signal: Int32) {
@@ -315,13 +679,94 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
     }
 
     private func welcomeText() -> String {
-        "\r\n"
+        let command = service.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\r\n"
             + "\u{001B}[1mmrun · \(service.name)\u{001B}[0m\r\n"
-            + "目录  \(service.directory)\r\n"
-            + "命令  \(service.command)\r\n"
+            + "\(L10n.t("目录", "Directory"))  \(service.directory)\r\n"
+            + "\(L10n.t("命令", "Command"))  \(command.isEmpty ? "—" : command)\r\n"
             + "\r\n"
-            + "点击“启动”运行，或勾选该端自动启动。\r\n"
-            + "\r\n"
+            + L10n.t("点击“启动”运行，或勾选该端自动启动。", "Press Start to run, or check the service to auto-start.")
+            + "\r\n\r\n"
+    }
+
+    // MARK: - Output processing
+
+    private func scheduleOutputFlush() {
+        guard outputFlushTask == nil else { return }
+        outputFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.outputFlushTask = nil
+            self.processOutputSnapshot()
+        }
+    }
+
+    private func currentPlainText() -> String {
+        let data = terminalView.getBufferAsData(kind: .active)
+        return ANSIText.strip(data)
+    }
+
+    private func processOutputSnapshot() {
+        let text = currentPlainText()
+
+        if let conflict = PortConflictDetector.detect(in: text) {
+            let signature = "\(conflict.port)|\(conflict.line)"
+            if signature != lastConflictSignature {
+                lastConflictSignature = signature
+                portConflict = conflict
+                SystemNotifier.notify(
+                    title: L10n.t("\(service.name) 端口冲突", "\(service.name) Port Conflict"),
+                    body: L10n.t(
+                        "端口 \(conflict.port) 已被占用。",
+                        "Port \(conflict.port) is already in use."
+                    )
+                )
+            }
+        }
+
+        guard options.loggingEnabled, logFileURL != nil else { return }
+        if text.count < lastLoggedLength {
+            lastLoggedLength = 0
+        }
+        if text.count > lastLoggedLength {
+            let start = text.index(text.startIndex, offsetBy: lastLoggedLength)
+            let delta = String(text[start...])
+            appendLog(delta)
+            lastLoggedLength = text.count
+        }
+    }
+
+    private func prepareLogFileIfNeeded() {
+        guard options.loggingEnabled else {
+            logFileURL = nil
+            return
+        }
+        let logsDirectory = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/mrun", isDirectory: true)
+        let workspacePart = Self.sanitizeFileName(workspaceName.isEmpty ? "workspace" : workspaceName)
+        let servicePart = Self.sanitizeFileName(service.name)
+        let url = logsDirectory.appendingPathComponent("\(workspacePart)-\(servicePart).log")
+        try? FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        logFileURL = url
+    }
+
+    private func appendLog(_ text: String) {
+        guard options.loggingEnabled, let logFileURL, let data = text.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: logFileURL) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        }
+    }
+
+    private static func sanitizeFileName(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" }
+        let name = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+        return name.isEmpty ? "service" : name
     }
 
     func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
@@ -335,7 +780,7 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         metricsTask?.cancel()
         metricsTask = nil
         pendingRestart = false
-        fail("启动失败：\(error)")
+        fail("\(L10n.t("启动失败", "Failed to start"))：\(error)")
     }
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
@@ -350,7 +795,9 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         if pendingRestart {
             pendingRestart = false
             stopRequested = false
-            terminalView.feed(text: "\u{001B}[36m[mrun] 重新启动…\u{001B}[0m\r\n")
+            terminalView.feed(
+                text: "\u{001B}[36m[mrun] \(L10n.t("重新启动", "Restarting"))…\u{001B}[0m\r\n"
+            )
             startNow()
             return
         }
@@ -358,18 +805,27 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         if stopRequested {
             stopRequested = false
             status = .idle
-            terminalView.feed(text: "\r\n\u{001B}[90m[mrun] 已停止\u{001B}[0m\r\n")
+            terminalView.feed(text: "\r\n\u{001B}[90m[mrun] \(L10n.t("已停止", "Stopped"))\u{001B}[0m\r\n")
             return
         }
 
         if let exitCode, exitCode != 0 {
-            status = .failed("退出码 \(exitCode)")
+            status = .failed("\(L10n.t("退出码", "Exit code")) \(exitCode)")
             terminalView.feed(
-                text: "\r\n\u{001B}[31m[mrun] 进程退出，退出码 \(exitCode)\u{001B}[0m\r\n"
+                text: "\r\n\u{001B}[31m[mrun] \(L10n.t("进程退出，退出码", "Process exited with code")) \(exitCode)\u{001B}[0m\r\n"
             )
+            if options.notifyOnCrash {
+                SystemNotifier.notify(
+                    title: L10n.t("\(service.name) 异常退出", "\(service.name) Exited Unexpectedly"),
+                    body: L10n.t(
+                        "退出码 \(exitCode)。",
+                        "Exit code \(exitCode)."
+                    )
+                )
+            }
         } else {
             status = .idle
-            terminalView.feed(text: "\r\n\u{001B}[90m[mrun] 进程已退出\u{001B}[0m\r\n")
+            terminalView.feed(text: "\r\n\u{001B}[90m[mrun] \(L10n.t("进程已退出", "Process exited"))\u{001B}[0m\r\n")
         }
     }
 }
@@ -381,5 +837,22 @@ enum TerminalRuntime {
         environment.append("TERM_PROGRAM=mrun")
         environment.append("COLORTERM=truecolor")
         return environment
+    }
+
+    static func environment(
+        workspaceEnvironment: [EnvironmentEntry],
+        serviceEnvironment: [EnvironmentEntry]
+    ) -> [String] {
+        var base: [String: String] = [:]
+        for entry in environment() {
+            guard let separator = entry.firstIndex(of: "=") else { continue }
+            base[String(entry[..<separator])] = String(entry[entry.index(after: separator)...])
+        }
+        let merged = EnvironmentResolver.merge(
+            base: base,
+            workspace: workspaceEnvironment,
+            service: serviceEnvironment
+        )
+        return merged.map { "\($0.key)=\($0.value)" }.sorted()
     }
 }

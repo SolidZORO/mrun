@@ -58,6 +58,55 @@ final class TerminalProfileTests: XCTestCase {
         }
     }
 
+    func testParseITermColorsAndEncodeRoundTrip() throws {
+        func color(_ red: Double, _ green: Double, _ blue: Double, _ alpha: Double = 1) -> [String: Any] {
+            [
+                "Red Component": red,
+                "Green Component": green,
+                "Blue Component": blue,
+                "Alpha Component": alpha,
+                "Color Space": "sRGB",
+            ]
+        }
+
+        var plist: [String: Any] = [
+            "Background Color": color(0.1, 0.2, 0.3, 0.8),
+            "Foreground Color": color(0.9, 0.9, 0.9),
+            "Cursor Color": color(0.2, 0.9, 0.4),
+            "Selection Color": color(0.4, 0.5, 0.6),
+        ]
+        let ansiNames = [
+            "Ansi 0 Color", "Ansi 1 Color", "Ansi 2 Color", "Ansi 3 Color",
+            "Ansi 4 Color", "Ansi 5 Color", "Ansi 6 Color", "Ansi 7 Color",
+            "Ansi 8 Color", "Ansi 9 Color", "Ansi 10 Color", "Ansi 11 Color",
+            "Ansi 12 Color", "Ansi 13 Color", "Ansi 14 Color", "Ansi 15 Color",
+        ]
+        for (index, key) in ansiNames.enumerated() {
+            let value = Double(index) / 15
+            plist[key] = color(value, value, value)
+        }
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: plist,
+            format: .xml,
+            options: 0
+        )
+
+        let profile = try TerminalProfileLoader.parse(data: data, fallbackName: "Imported")
+        XCTAssertEqual(profile.name, "Imported")
+        assertColor(profile.background, red: 0.1, green: 0.2, blue: 0.3, alpha: 0.8)
+        assertColor(profile.foreground, red: 0.9, green: 0.9, blue: 0.9)
+        assertColor(profile.cursor, red: 0.2, green: 0.9, blue: 0.4)
+        assertColor(profile.ansi[0], red: 0, green: 0, blue: 0)
+        assertColor(profile.ansi[15], red: 1, green: 1, blue: 1)
+
+        let encoded = try TerminalProfileLoader.encodeITermColors(profile)
+        let reparsed = try TerminalProfileLoader.parse(data: encoded, fallbackName: "Encoded")
+        XCTAssertEqual(reparsed.name, "Encoded")
+        assertColor(reparsed.background, red: 0.1, green: 0.2, blue: 0.3, alpha: 0.8)
+        assertColor(reparsed.foreground, red: 0.9, green: 0.9, blue: 0.9)
+        assertColor(reparsed.ansi[7], red: 7.0 / 15, green: 7.0 / 15, blue: 7.0 / 15)
+    }
+
     func testUserMonokaiTerminalProfile() throws {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

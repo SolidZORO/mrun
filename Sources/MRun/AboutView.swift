@@ -46,9 +46,9 @@ struct AboutView: View {
 
     private var contentHeight: CGFloat {
         switch updates.state {
-        case .checking, .downloading, .installing:
+        case .checking, .downloading, .paused, .installing:
             return 332
-        case .failed:
+        case .failed, .downloadFailed:
             return 330
         case .idle, .upToDate:
             return 318
@@ -119,6 +119,21 @@ struct AboutView: View {
                         .frame(width: 190)
                 }
             }
+        case .paused(let manifest, let progress):
+            Text(
+                progress.map {
+                    "下载已暂停 v\(manifest.normalizedVersion)… \(Int((min(max($0, 0), 1) * 100).rounded()))%"
+                } ?? "下载已暂停 v\(manifest.normalizedVersion)"
+            )
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        case .downloadFailed(let manifest, let message):
+            Text("下载更新 v\(manifest.normalizedVersion) 失败：\(message)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .help(message)
         case .installing(let manifest):
             HStack(spacing: 6) {
                 ProgressView()
@@ -185,9 +200,9 @@ final class AboutWindowController: NSObject, NSWindowDelegate {
         guard let window else { return }
         let targetHeight: CGFloat
         switch state {
-        case .checking, .downloading, .installing:
+        case .checking, .downloading, .paused, .installing:
             targetHeight = 332
-        case .failed:
+        case .failed, .downloadFailed:
             targetHeight = 330
         case .idle, .upToDate:
             targetHeight = 318

@@ -63,21 +63,38 @@ jobs:
           RELEASE_TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           VERSION="${RELEASE_TAG#v}"
           ASSET_NAME="mrun_v${VERSION}_macos_arm64.zip"
+          NOTES="$(git tag -l --format='%(contents)' "$RELEASE_TAG" | sed '/^[[:space:]]*$/d')"
+          if [ -z "${NOTES}" ] || [ "${NOTES}" = "mrun ${RELEASE_TAG}" ]; then
+            NOTES="$(git log -1 --format='%B' "${RELEASE_TAG}^{commit}" | sed '/^[[:space:]]*$/d')"
+          fi
           mkdir -p dist-release
           ditto -c -k --sequesterRsrc --keepParent dist/mrun.app "dist-release/${ASSET_NAME}"
           cd dist-release
           shasum -a 256 "${ASSET_NAME}" > "${ASSET_NAME}.sha256"
           SHA256="$(cut -d' ' -f1 "${ASSET_NAME}.sha256")"
-          cat > version.json <<EOF
-          {
-            "version": "${VERSION}",
-            "tag": "${RELEASE_TAG}",
-            "releasedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "downloadURL": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET_NAME}",
-            "releaseURL": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}",
-            "sha256": "${SHA256}"
+          export RELEASE_TAG VERSION ASSET_NAME SHA256 NOTES
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+
+          repository = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["RELEASE_TAG"]
+          version = os.environ["VERSION"]
+          asset_name = os.environ["ASSET_NAME"]
+          manifest = {
+              "version": version,
+              "tag": tag,
+              "releasedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": os.environ.get("NOTES", "").strip(),
+              "downloadURL": f"https://github.com/{repository}/releases/download/{tag}/{asset_name}",
+              "releaseURL": f"https://github.com/{repository}/releases/tag/{tag}",
+              "sha256": os.environ["SHA256"],
           }
-          EOF
+          with open("version.json", "w", encoding="utf-8") as handle:
+              json.dump(manifest, handle, ensure_ascii=False, indent=2)
+              handle.write("\n")
+          PY
           echo "ASSET_NAME=${ASSET_NAME}" >> "$GITHUB_ENV"
           cat "${ASSET_NAME}.sha256"
           cat version.json

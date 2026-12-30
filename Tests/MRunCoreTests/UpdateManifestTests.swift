@@ -20,8 +20,22 @@ final class UpdateManifestTests: XCTestCase {
         XCTAssertEqual(manifest.download?.lastPathComponent, "mrun_v0.0.2_macos_arm64.zip")
         XCTAssertEqual(manifest.releasePage?.lastPathComponent, "v0.0.2")
         XCTAssertEqual(manifest.sha256, "abc123")
+        XCTAssertNil(manifest.notes)
         XCTAssertTrue(manifest.isNewer(than: "0.0.1"))
         XCTAssertFalse(manifest.isNewer(than: "0.0.2"))
+    }
+
+    func testReleaseManifestDecodesNotes() throws {
+        let json = """
+        {
+          "version": "0.2.0",
+          "notes": "- 新增终端搜索\\n- 修复下载取消"
+        }
+        """
+        let manifest = try JSONDecoder().decode(ReleaseManifest.self, from: Data(json.utf8))
+
+        XCTAssertEqual(manifest.notes, "- 新增终端搜索\n- 修复下载取消")
+        XCTAssertTrue(manifest.isNewer(than: "0.1.9"))
     }
 
     func testVersionComparisonHandlesPrefixesAndMultipleDigits() throws {

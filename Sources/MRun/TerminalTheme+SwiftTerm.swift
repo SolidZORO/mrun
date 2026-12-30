@@ -64,8 +64,82 @@ struct TerminalThemePreviewModel {
 }
 
 @MainActor
+enum TerminalThemeRuntime {
+    static var customThemeFile: String?
+
+    static func invalidateTheme(path: String) {
+        TerminalProfileCatalog.invalidate(path: path)
+    }
+
+    static func resolvedPalette(
+        theme: TerminalTheme,
+        customThemeFile: String?
+    ) -> ResolvedTerminalTheme? {
+        switch theme {
+        case .system:
+            return nil
+        case .monokai:
+            if let found = TerminalProfileCatalog.profile(named: "Monokai") {
+                return ResolvedTerminalTheme(
+                    palette: TerminalPalette(profile: found.profile),
+                    sourceURL: found.url
+                )
+            }
+            return ResolvedTerminalTheme(palette: .monokai, sourceURL: nil)
+        case .matrix:
+            return ResolvedTerminalTheme(palette: .matrix, sourceURL: nil)
+        case .custom:
+            if let path = customThemeFile, !path.isEmpty,
+               let found = TerminalProfileCatalog.profile(atPath: path) {
+                return ResolvedTerminalTheme(
+                    palette: TerminalPalette(profile: found.profile),
+                    sourceURL: found.url
+                )
+            }
+            return ResolvedTerminalTheme(palette: .monokai, sourceURL: nil)
+        }
+    }
+
+    static func previewModel(
+        theme: TerminalTheme,
+        customThemeFile: String?
+    ) -> TerminalThemePreviewModel {
+        if let palette = resolvedPalette(theme: theme, customThemeFile: customThemeFile)?.palette {
+            return TerminalThemePreviewModel(
+                background: palette.background,
+                foreground: palette.foreground,
+                ansi: palette.ansi
+            )
+        }
+        let system = TerminalPalette.system
+        return TerminalThemePreviewModel(
+            background: system.background,
+            foreground: system.foreground,
+            ansi: system.ansi
+        )
+    }
+}
+
+@MainActor
 private enum TerminalProfileCatalog {
     private static var cache: [String: TerminalProfile] = [:]
+
+    static func profile(atPath path: String) -> (profile: TerminalProfile, url: URL)? {
+        let expanded = NSString(string: path).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded)
+        let key = url.standardizedFileURL.path
+        if let cached = cache[key] {
+            return (cached, url)
+        }
+        guard let profile = try? TerminalProfileLoader.load(from: url) else { return nil }
+        cache[key] = profile
+        return (profile, url)
+    }
+
+    static func invalidate(path: String) {
+        let expanded = NSString(string: path).expandingTildeInPath
+        cache.removeValue(forKey: URL(fileURLWithPath: expanded).standardizedFileURL.path)
+    }
 
     static func profile(named name: String) -> (profile: TerminalProfile, url: URL)? {
         guard let url = TerminalProfileLoader.profileURL(named: name) else { return nil }
@@ -89,6 +163,8 @@ extension TerminalTheme {
             return "Monokai"
         case .matrix:
             return "Matrix"
+        case .custom:
+            return "自定义"
         }
     }
 
@@ -100,24 +176,20 @@ extension TerminalTheme {
             return "Monokai.terminal"
         case .matrix:
             return "内置 Matrix"
+        case .custom:
+            if let path = TerminalThemeRuntime.customThemeFile, !path.isEmpty {
+                return URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
+                    .lastPathComponent
+            }
+            return "导入或编辑主题"
         }
     }
 
     var resolvedPalette: ResolvedTerminalTheme? {
-        switch self {
-        case .system:
-            return nil
-        case .monokai:
-            if let found = TerminalProfileCatalog.profile(named: "Monokai") {
-                return ResolvedTerminalTheme(
-                    palette: TerminalPalette(profile: found.profile),
-                    sourceURL: found.url
-                )
-            }
-            return ResolvedTerminalTheme(palette: .monokai, sourceURL: nil)
-        case .matrix:
-            return ResolvedTerminalTheme(palette: .matrix, sourceURL: nil)
-        }
+        TerminalThemeRuntime.resolvedPalette(
+            theme: self,
+            customThemeFile: TerminalThemeRuntime.customThemeFile
+        )
     }
 
     var palette: TerminalPalette? {
@@ -125,18 +197,9 @@ extension TerminalTheme {
     }
 
     var previewModel: TerminalThemePreviewModel {
-        if let palette {
-            return TerminalThemePreviewModel(
-                background: palette.background,
-                foreground: palette.foreground,
-                ansi: palette.ansi
-            )
-        }
-        let system = TerminalPalette.system
-        return TerminalThemePreviewModel(
-            background: system.background,
-            foreground: system.foreground,
-            ansi: system.ansi
+        TerminalThemeRuntime.previewModel(
+            theme: self,
+            customThemeFile: TerminalThemeRuntime.customThemeFile
         )
     }
 }

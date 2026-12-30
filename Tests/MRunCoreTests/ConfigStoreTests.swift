@@ -134,6 +134,145 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertTrue(files.contains(where: { $0.contains(".invalid-") }))
     }
 
+    func testRoundTripPersistsExtendedPreferencesAndEnvironment() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let api = Service(
+            name: "API",
+            directory: "/tmp/project-api",
+            command: "",
+            enabled: true,
+            environment: [EnvironmentEntry(key: "API_PORT", value: "9955")]
+        )
+        let workspace = Workspace(
+            name: "Demo",
+            defaultCommand: "pnpm dev:ssl",
+            environment: [EnvironmentEntry(key: "NODE_ENV", value: "development")],
+            services: [api]
+        )
+        var config = AppConfig(
+            terminalTheme: .custom,
+            customThemeFile: "/tmp/custom.itermcolors",
+            terminalFontFamily: "JetBrainsMono-Regular",
+            terminalLineHeight: 1.3,
+            terminalLetterSpacing: 0.5,
+            terminalLigatures: false,
+            copyOnSelect: true,
+            pasteConfirmation: true,
+            terminalLoggingEnabled: true,
+            autoStartOnLaunch: true,
+            autoOpenBrowserOnPort: true,
+            notifyOnCrash: false,
+            resourceAlertsEnabled: false,
+            cpuAlertThreshold: 120,
+            memoryAlertThresholdMB: 4096,
+            showMenuBarIcon: true,
+            language: .en,
+            shortcutOverrides: [
+                ShortcutAction.newWorkspace.rawValue: KeyShortcut(key: "t", modifiers: [.command]),
+            ],
+            workspaces: [workspace]
+        )
+        config.normalizeSelections()
+
+        let store = ConfigStore(url: root.appendingPathComponent("config.json"))
+        try store.save(config)
+        let loaded = store.loadOrCreate().config
+
+        XCTAssertEqual(loaded, config)
+        XCTAssertEqual(loaded.workspaces[0].defaultCommand, "pnpm dev:ssl")
+        XCTAssertEqual(loaded.workspaces[0].effectiveCommand(for: loaded.workspaces[0].services[0]), "pnpm dev:ssl")
+        XCTAssertEqual(loaded.workspaces[0].environment.first?.key, "NODE_ENV")
+        XCTAssertEqual(loaded.workspaces[0].services[0].environment.first?.value, "9955")
+        XCTAssertEqual(loaded.terminalFontFamily, "JetBrainsMono-Regular")
+        XCTAssertEqual(loaded.terminalLineHeight, 1.3)
+        XCTAssertEqual(loaded.terminalLetterSpacing, 0.5)
+        XCTAssertFalse(loaded.terminalLigatures)
+        XCTAssertTrue(loaded.copyOnSelect)
+        XCTAssertTrue(loaded.pasteConfirmation)
+        XCTAssertTrue(loaded.terminalLoggingEnabled)
+        XCTAssertTrue(loaded.autoStartOnLaunch)
+        XCTAssertTrue(loaded.autoOpenBrowserOnPort)
+        XCTAssertFalse(loaded.notifyOnCrash)
+        XCTAssertFalse(loaded.resourceAlertsEnabled)
+        XCTAssertEqual(loaded.effectiveCPUAlertThreshold, 120)
+        XCTAssertEqual(loaded.effectiveMemoryAlertThresholdMB, 4096)
+        XCTAssertTrue(loaded.showMenuBarIcon)
+        XCTAssertEqual(loaded.language, .en)
+        XCTAssertEqual(loaded.shortcuts.shortcut(for: .newWorkspace).displayString, "⌘T")
+    }
+
+    func testLegacyConfigUsesExtendedDefaults() throws {
+        let json = """
+        {
+          "version": 1,
+          "workspaces": [
+            {
+              "id": "\(UUID().uuidString)",
+              "name": "Legacy",
+              "services": [
+                {
+                  "id": "\(UUID().uuidString)",
+                  "name": "API",
+                  "directory": "/tmp/api",
+                  "command": "pnpm dev",
+                  "enabled": true
+                }
+              ]
+            }
+          ]
+        }
+        """
+        let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+
+        XCTAssertNil(config.customThemeFile)
+        XCTAssertNil(config.terminalFontFamily)
+        XCTAssertEqual(config.terminalLineHeight, 1.0)
+        XCTAssertEqual(config.terminalLetterSpacing, 0)
+        XCTAssertTrue(config.terminalLigatures)
+        XCTAssertFalse(config.copyOnSelect)
+        XCTAssertFalse(config.pasteConfirmation)
+        XCTAssertFalse(config.terminalLoggingEnabled)
+        XCTAssertFalse(config.autoStartOnLaunch)
+        XCTAssertFalse(config.autoOpenBrowserOnPort)
+        XCTAssertTrue(config.notifyOnCrash)
+        XCTAssertTrue(config.resourceAlertsEnabled)
+        XCTAssertEqual(config.effectiveCPUAlertThreshold, 90)
+        XCTAssertEqual(config.effectiveMemoryAlertThresholdMB, 2048)
+        XCTAssertFalse(config.showMenuBarIcon)
+        XCTAssertEqual(config.language, .zhHans)
+        XCTAssertTrue(config.shortcutOverrides.isEmpty)
+        XCTAssertEqual(config.workspaces[0].defaultCommand, "pnpm dev")
+        XCTAssertTrue(config.workspaces[0].environment.isEmpty)
+        XCTAssertTrue(config.workspaces[0].services[0].environment.isEmpty)
+    }
+
+    func testWorkspaceDuplicateCreatesFreshIdentifiers() {
+        let original = Workspace(
+            name: "Demo",
+            defaultCommand: "pnpm dev:ssl",
+            environment: [EnvironmentEntry(key: "NODE_ENV", value: "development")],
+            services: [
+                Service(
+                    name: "API",
+                    directory: "/tmp/api",
+                    environment: [EnvironmentEntry(key: "API_PORT", value: "9955")]
+                ),
+            ]
+        )
+
+        let copy = original.duplicate(nameSuffix: "副本")
+
+        XCTAssertNotEqual(copy.id, original.id)
+        XCTAssertEqual(copy.name, "Demo 副本")
+        XCTAssertEqual(copy.defaultCommand, original.defaultCommand)
+        XCTAssertNotEqual(copy.services[0].id, original.services[0].id)
+        XCTAssertNotEqual(copy.environment[0].id, original.environment[0].id)
+        XCTAssertNotEqual(copy.services[0].environment[0].id, original.services[0].environment[0].id)
+        XCTAssertEqual(copy.services[0].environment[0].value, "9955")
+    }
+
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("mrun-tests-\(UUID().uuidString)", isDirectory: true)

@@ -102,6 +102,10 @@ enum TerminalProfileLoader {
             throw TerminalProfileError.invalidFormat
         }
 
+        if plist["Background Color"] != nil {
+            return try parseITermColors(plist: plist, fallbackName: fallbackName)
+        }
+
         let rawName = (plist["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (rawName?.isEmpty == false) ? rawName! : fallbackName
         let background = try color(in: plist, key: "BackgroundColor")
@@ -120,6 +124,106 @@ enum TerminalProfileLoader {
             selectionForeground: foreground,
             ansi: ansi
         )
+    }
+
+    private static let itermAnsiKeys = [
+        "Ansi 0 Color",
+        "Ansi 1 Color",
+        "Ansi 2 Color",
+        "Ansi 3 Color",
+        "Ansi 4 Color",
+        "Ansi 5 Color",
+        "Ansi 6 Color",
+        "Ansi 7 Color",
+        "Ansi 8 Color",
+        "Ansi 9 Color",
+        "Ansi 10 Color",
+        "Ansi 11 Color",
+        "Ansi 12 Color",
+        "Ansi 13 Color",
+        "Ansi 14 Color",
+        "Ansi 15 Color",
+    ]
+
+    private static func parseITermColors(
+        plist: [String: Any],
+        fallbackName: String
+    ) throws -> TerminalProfile {
+        let rawName = (plist["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (rawName?.isEmpty == false) ? rawName! : fallbackName
+        let background = try itermColor(in: plist, key: "Background Color")
+        let foreground = try itermColor(in: plist, key: "Foreground Color")
+        let cursor = try optionalItermColor(in: plist, key: "Cursor Color") ?? foreground
+        let selectionBackground = try optionalItermColor(in: plist, key: "Selection Color")
+            ?? NSColor(srgbRed: 0.56, green: 0.57, blue: 0.58, alpha: 1)
+        let ansi = try itermAnsiKeys.map { try itermColor(in: plist, key: $0) }
+        return TerminalProfile(
+            name: name,
+            background: background,
+            foreground: foreground,
+            cursor: cursor,
+            selectionBackground: selectionBackground,
+            selectionForeground: foreground,
+            ansi: ansi
+        )
+    }
+
+    private static func itermColor(in plist: [String: Any], key: String) throws -> NSColor {
+        guard let color = try optionalItermColor(in: plist, key: key) else {
+            throw TerminalProfileError.missingColor(key)
+        }
+        return color
+    }
+
+    private static func optionalItermColor(in plist: [String: Any], key: String) throws -> NSColor? {
+        guard let dict = plist[key] as? [String: Any] else { return nil }
+        guard let red = (dict["Red Component"] as? NSNumber)?.doubleValue,
+              let green = (dict["Green Component"] as? NSNumber)?.doubleValue,
+              let blue = (dict["Blue Component"] as? NSNumber)?.doubleValue else {
+            throw TerminalProfileError.unsupportedColor(key)
+        }
+        let alpha = (dict["Alpha Component"] as? NSNumber)?.doubleValue ?? 1
+        return NSColor(
+            srgbRed: CGFloat(min(max(red, 0), 1)),
+            green: CGFloat(min(max(green, 0), 1)),
+            blue: CGFloat(min(max(blue, 0), 1)),
+            alpha: CGFloat(min(max(alpha, 0), 1))
+        )
+    }
+
+    static func encodeITermColors(_ profile: TerminalProfile) throws -> Data {
+        func components(_ color: NSColor) -> [String: Any] {
+            let srgb = color.usingColorSpace(.sRGB) ?? color
+            return [
+                "Red Component": Double(srgb.redComponent),
+                "Green Component": Double(srgb.greenComponent),
+                "Blue Component": Double(srgb.blueComponent),
+                "Alpha Component": Double(srgb.alphaComponent),
+                "Color Space": "sRGB",
+            ]
+        }
+
+        var plist: [String: Any] = [
+            "Background Color": components(profile.background),
+            "Foreground Color": components(profile.foreground),
+            "Cursor Color": components(profile.cursor),
+            "Selection Color": components(profile.selectionBackground),
+        ]
+        for (index, key) in itermAnsiKeys.enumerated() where index < profile.ansi.count {
+            plist[key] = components(profile.ansi[index])
+        }
+        return try PropertyListSerialization.data(
+            fromPropertyList: plist,
+            format: .xml,
+            options: 0
+        )
+    }
+
+    static func customThemesDirectory() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent("mrun", isDirectory: true)
+            .appendingPathComponent("themes", isDirectory: true)
     }
 
     private static func color(

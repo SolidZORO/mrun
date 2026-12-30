@@ -2,6 +2,28 @@ import AppKit
 import Foundation
 import MRunCore
 
+struct UpdateLogEntry: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let date: Date
+    let version: String?
+    let title: String
+    let detail: String?
+
+    init(date: Date = Date(), version: String? = nil, title: String, detail: String? = nil) {
+        self.id = UUID()
+        self.date = date
+        self.version = version
+        self.title = title
+        self.detail = detail
+    }
+}
+
+enum UpdatePromptChoice: Equatable, Sendable {
+    case updateNow
+    case later
+    case neverRemind
+}
+
 @MainActor
 final class UpdateController: ObservableObject {
     enum State: Equatable {
@@ -9,12 +31,16 @@ final class UpdateController: ObservableObject {
         case checking
         case upToDate
         case downloading(ReleaseManifest, progress: Double?)
+        case paused(ReleaseManifest, progress: Double?)
+        case downloadFailed(ReleaseManifest, message: String)
         case installing(ReleaseManifest)
         case failed(String)
     }
 
     @Published private(set) var state: State = .idle
     @Published private(set) var lastCheckedAt: Date?
+    @Published private(set) var history: [UpdateLogEntry] = []
+    @Published private(set) var latestManifest: ReleaseManifest?
     @Published var autoUpdateEnabled = true {
         didSet {
             guard oldValue != autoUpdateEnabled, autoUpdateEnabled else { return }
@@ -28,27 +54,67 @@ final class UpdateController: ObservableObject {
 
     private let manifestURL: URL
     private let session: URLSession
+    private let manifestLoader: (() async throws -> ReleaseManifest)?
+    private let promptHandler: ((ReleaseManifest, Bool) -> UpdatePromptChoice)?
+    private let userDefaults: UserDefaults
+    private let downloadSessionConfiguration: URLSessionConfiguration
+    private let appBundleURL: URL
+    private let bundleIdentifier: String
     private var automaticCheckTask: Task<Void, Never>?
     private var activeDownloadSession: URLSession?
+    private var activeDownloadTask: URLSessionDownloadTask?
+    private var pendingManifest: ReleaseManifest?
+    private var resumeData: Data?
+    private var lastProgress: Double?
+    private var cancelRequested = false
+    private var downloadGeneration = 0
     private var deferredVersion: String?
 
     private static let automaticCheckInterval: Duration = .seconds(6 * 60 * 60)
+    private static let lastCheckedKey = "mrun.update.lastCheckedAt"
+    private static let historyKey = "mrun.update.history"
 
     init(
         currentVersion: String = AppMetadata.currentVersion,
         manifestURL: URL = AppMetadata.versionManifestURL,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        userDefaults: UserDefaults = .standard,
+        manifestLoader: (() async throws -> ReleaseManifest)? = nil,
+        promptHandler: ((ReleaseManifest, Bool) -> UpdatePromptChoice)? = nil,
+        downloadSessionConfiguration: URLSessionConfiguration = .ephemeral,
+        appBundleURL: URL = Bundle.main.bundleURL,
+        bundleIdentifier: String = Bundle.main.bundleIdentifier ?? "dev.mrun.desktop"
     ) {
         self.currentVersion = currentVersion
         self.manifestURL = manifestURL
         self.session = session
+        self.userDefaults = userDefaults
+        self.manifestLoader = manifestLoader
+        self.promptHandler = promptHandler
+        self.downloadSessionConfiguration = downloadSessionConfiguration
+        self.appBundleURL = appBundleURL
+        self.bundleIdentifier = bundleIdentifier
+        self.lastCheckedAt = userDefaults.object(forKey: Self.lastCheckedKey) as? Date
+        if let data = userDefaults.data(forKey: Self.historyKey),
+           let entries = try? JSONDecoder().decode([UpdateLogEntry].self, from: data) {
+            self.history = entries
+        }
     }
 
     var isBusy: Bool {
         switch state {
         case .checking, .downloading, .installing:
             return true
-        case .idle, .upToDate, .failed:
+        case .idle, .upToDate, .paused, .downloadFailed, .failed:
+            return false
+        }
+    }
+
+    var hasPendingDownload: Bool {
+        switch state {
+        case .paused, .downloadFailed:
+            return true
+        default:
             return false
         }
     }
@@ -59,7 +125,7 @@ final class UpdateController: ObservableObject {
             try? await Task.sleep(for: .seconds(2))
             while !Task.isCancelled {
                 guard let self else { return }
-                if self.autoUpdateEnabled {
+                if self.autoUpdateEnabled, !self.isBusy, !self.hasPendingDownload {
                     await self.checkForUpdates(userInitiated: false)
                 }
                 try? await Task.sleep(for: Self.automaticCheckInterval)
@@ -70,7 +136,7 @@ final class UpdateController: ObservableObject {
     private func scheduleAutomaticCheck() {
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
-            guard let self, self.autoUpdateEnabled, !self.isBusy else { return }
+            guard let self, self.autoUpdateEnabled, !self.isBusy, !self.hasPendingDownload else { return }
             await self.checkForUpdates(userInitiated: false)
         }
     }
@@ -81,10 +147,11 @@ final class UpdateController: ObservableObject {
 
         state = .checking
         do {
-            let manifest = try await fetchManifest()
-            lastCheckedAt = Date()
+            let manifest = try await loadManifest()
+            markChecked()
 
             if manifest.isNewer(than: currentVersion) {
+                latestManifest = manifest
                 if !userInitiated {
                     guard autoUpdateEnabled else {
                         state = .idle
@@ -95,52 +162,145 @@ final class UpdateController: ObservableObject {
                         return
                     }
                 }
-                switch presentUpdatePrompt(for: manifest) {
+                record(
+                    title: L10n.t("发现新版本 v\(manifest.normalizedVersion)", "New version v\(manifest.normalizedVersion) found"),
+                    detail: manifest.notes,
+                    version: manifest.normalizedVersion
+                )
+                switch prompt(for: manifest) {
                 case .updateNow:
                     await downloadAndInstall(manifest)
                 case .later:
                     deferredVersion = manifest.normalizedVersion
+                    record(
+                        title: L10n.t("稍后提醒 v\(manifest.normalizedVersion)", "Remind later for v\(manifest.normalizedVersion)"),
+                        version: manifest.normalizedVersion
+                    )
                     state = .idle
                 case .neverRemind:
                     deferredVersion = manifest.normalizedVersion
                     autoUpdateEnabled = false
                     disableAutoUpdate?()
+                    record(
+                        title: L10n.t("不再提醒 v\(manifest.normalizedVersion)，已关闭自动更新", "Ignored v\(manifest.normalizedVersion); auto update disabled"),
+                        version: manifest.normalizedVersion
+                    )
                     state = .idle
                 }
             } else {
                 state = .upToDate
+                record(title: L10n.t("已是最新版本 v\(currentVersion)", "Up to date v\(currentVersion)"))
                 if userInitiated {
                     presentUpToDateAlert()
                 }
             }
         } catch {
+            markChecked()
             let message = errorMessage(error)
             state = .failed(message)
+            record(
+                title: L10n.t("检查更新失败", "Update check failed"),
+                detail: message
+            )
             if userInitiated {
-                presentFailureAlert(title: "暂时无法检查更新", message: message)
+                presentFailureAlert(
+                    title: L10n.t("暂时无法检查更新", "Unable to check for updates"),
+                    message: message
+                )
             }
         }
     }
 
+    func cancelDownload() {
+        guard case .downloading(let manifest, let progress) = state else { return }
+        cancelRequested = true
+        lastProgress = progress
+        let generation = downloadGeneration
+        state = .paused(manifest, progress: progress)
+        record(
+            title: L10n.t("已暂停下载 v\(manifest.normalizedVersion)", "Download paused for v\(manifest.normalizedVersion)"),
+            detail: L10n.t("可继续下载或放弃。", "You can resume or discard the download."),
+            version: manifest.normalizedVersion
+        )
+        let task = activeDownloadTask
+        task?.cancel(byProducingResumeData: { [weak self] data in
+            Task { @MainActor [weak self] in
+                guard let self, self.downloadGeneration == generation else { return }
+                if let data {
+                    self.resumeData = data
+                }
+                self.activeDownloadTask = nil
+                self.activeDownloadSession?.finishTasksAndInvalidate()
+                self.activeDownloadSession = nil
+            }
+        })
+    }
+
+    func retryDownload() {
+        guard let manifest = pendingManifest, !isBusy else { return }
+        if resumeData == nil {
+            lastProgress = nil
+        }
+        Task { [weak self] in
+            await self?.downloadAndInstall(manifest)
+        }
+    }
+
+    func discardPendingDownload() {
+        guard !isBusy else { return }
+        resumeData = nil
+        lastProgress = nil
+        pendingManifest = nil
+        state = .idle
+    }
+
     private func downloadAndInstall(_ manifest: ReleaseManifest) async {
-        state = .downloading(manifest, progress: nil)
+        pendingManifest = manifest
+        cancelRequested = false
+        downloadGeneration += 1
+        let generation = downloadGeneration
+        state = .downloading(manifest, progress: lastProgress)
+        record(
+            title: L10n.t("开始下载 v\(manifest.normalizedVersion)", "Downloading v\(manifest.normalizedVersion)"),
+            detail: resumeData != nil ? L10n.t("从断点继续下载。", "Resuming download.") : nil,
+            version: manifest.normalizedVersion
+        )
         do {
-            let prepared = try await prepareUpdate(manifest: manifest)
+            let prepared = try await prepareUpdate(manifest: manifest, generation: generation)
+            guard generation == downloadGeneration else { return }
+            resumeData = nil
+            lastProgress = nil
             state = .installing(manifest)
+            record(
+                title: L10n.t("正在安装 v\(manifest.normalizedVersion)", "Installing v\(manifest.normalizedVersion)"),
+                version: manifest.normalizedVersion
+            )
             prepareForRelaunch?()
             try launchSwap(prepared)
             NSApp.terminate(nil)
         } catch {
+            guard generation == downloadGeneration else { return }
+            if cancelRequested {
+                cancelRequested = false
+                return
+            }
             let message = errorMessage(error)
-            state = .failed(message)
-            presentFailureAlert(
-                title: "自动更新失败",
-                message: "\(message)\n\n可以前往 GitHub Releases 手动下载安装。"
+            if resumeData == nil {
+                lastProgress = nil
+            }
+            state = .downloadFailed(manifest, message: message)
+            record(
+                title: L10n.t("下载失败 v\(manifest.normalizedVersion)", "Download failed for v\(manifest.normalizedVersion)"),
+                detail: message,
+                version: manifest.normalizedVersion
             )
         }
     }
 
-    private func prepareUpdate(manifest: ReleaseManifest) async throws -> PreparedUpdate {
+    private func prepareUpdate(
+        manifest: ReleaseManifest,
+        generation: Int
+    ) async throws -> PreparedUpdate {
         guard let downloadURL = manifest.download else {
             throw UpdateCheckError.missingDownloadURL
         }
@@ -150,11 +310,10 @@ final class UpdateController: ObservableObject {
             throw UpdateCheckError.missingChecksum
         }
 
-        let appURL = Bundle.main.bundleURL
+        let appURL = appBundleURL
         guard appURL.pathExtension == "app" else {
             throw UpdateCheckError.notAppBundle
         }
-        let bundleIdentifier = Bundle.main.bundleIdentifier ?? "dev.mrun.desktop"
 
         var request = URLRequest(
             url: downloadURL,
@@ -163,7 +322,27 @@ final class UpdateController: ObservableObject {
         )
         request.setValue("mrun/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let (tempURL, response) = try await downloadUpdate(from: request)
+        let usedResume = resumeData != nil
+        let (tempURL, response): (URL, URLResponse)
+        do {
+            (tempURL, response) = try await downloadUpdate(
+                from: request,
+                resumeData: resumeData,
+                generation: generation
+            )
+        } catch {
+            if usedResume, !cancelRequested {
+                resumeData = nil
+                lastProgress = nil
+                (tempURL, response) = try await downloadUpdate(
+                    from: request,
+                    resumeData: nil,
+                    generation: generation
+                )
+            } else {
+                throw error
+            }
+        }
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -173,32 +352,44 @@ final class UpdateController: ObservableObject {
             throw UpdateCheckError.downloadStatus(httpResponse.statusCode)
         }
 
+        let expectedBundleIdentifier = bundleIdentifier
         return try await Task.detached(priority: .userInitiated) {
             try UpdateInstaller.prepare(
                 zipURL: tempURL,
                 expectedSHA256: checksum,
                 manifestVersion: manifest.normalizedVersion,
                 appURL: appURL,
-                expectedBundleIdentifier: bundleIdentifier
+                expectedBundleIdentifier: expectedBundleIdentifier
             )
         }.value
     }
 
-    private func downloadUpdate(from request: URLRequest) async throws -> (URL, URLResponse) {
-        defer {
-            activeDownloadSession?.finishTasksAndInvalidate()
-            activeDownloadSession = nil
-        }
+    private func downloadUpdate(
+        from request: URLRequest,
+        resumeData: Data?,
+        generation: Int
+    ) async throws -> (URL, URLResponse) {
+        activeDownloadSession?.finishTasksAndInvalidate()
+        activeDownloadSession = nil
+        activeDownloadTask = nil
 
         return try await withCheckedThrowingContinuation { continuation in
             let delegate = UpdateDownloadDelegate(
                 onProgress: { [weak self] progress in
                     Task { @MainActor [weak self] in
                         guard let self,
+                              self.downloadGeneration == generation,
                               case .downloading(let manifest, _) = self.state else {
                             return
                         }
+                        self.lastProgress = progress
                         self.state = .downloading(manifest, progress: progress)
+                    }
+                },
+                onResumeData: { [weak self] data in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.downloadGeneration == generation else { return }
+                        self.resumeData = data
                     }
                 },
                 onFinish: { result in
@@ -206,12 +397,19 @@ final class UpdateController: ObservableObject {
                 }
             )
             let downloadSession = URLSession(
-                configuration: .ephemeral,
+                configuration: downloadSessionConfiguration,
                 delegate: delegate,
                 delegateQueue: nil
             )
             activeDownloadSession = downloadSession
-            downloadSession.downloadTask(with: request).resume()
+            let task: URLSessionDownloadTask
+            if let resumeData {
+                task = downloadSession.downloadTask(withResumeData: resumeData)
+            } else {
+                task = downloadSession.downloadTask(with: request)
+            }
+            activeDownloadTask = task
+            task.resume()
         }
     }
 
@@ -227,6 +425,13 @@ final class UpdateController: ObservableObject {
             prepared.stagingRootURL.path,
         ]
         try process.run()
+    }
+
+    private func loadManifest() async throws -> ReleaseManifest {
+        if let manifestLoader {
+            return try await manifestLoader()
+        }
+        return try await fetchManifest()
     }
 
     private func fetchManifest() async throws -> ReleaseManifest {
@@ -252,6 +457,32 @@ final class UpdateController: ObservableObject {
         }
     }
 
+    private func markChecked() {
+        let now = Date()
+        lastCheckedAt = now
+        userDefaults.set(now, forKey: Self.lastCheckedKey)
+    }
+
+    private func record(title: String, detail: String? = nil, version: String? = nil) {
+        history.insert(
+            UpdateLogEntry(version: version, title: title, detail: detail),
+            at: 0
+        )
+        if history.count > 50 {
+            history.removeLast(history.count - 50)
+        }
+        if let data = try? JSONEncoder().encode(history) {
+            userDefaults.set(data, forKey: Self.historyKey)
+        }
+    }
+
+    private func prompt(for manifest: ReleaseManifest) -> UpdatePromptChoice {
+        if let promptHandler {
+            return promptHandler(manifest, autoUpdateEnabled)
+        }
+        return presentUpdatePrompt(for: manifest)
+    }
+
     private func errorMessage(_ error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
@@ -259,9 +490,9 @@ final class UpdateController: ObservableObject {
     private func presentUpToDateAlert() {
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "已是最新版本"
-        alert.informativeText = "当前版本：v\(currentVersion)"
-        alert.addButton(withTitle: "好")
+        alert.messageText = L10n.t("已是最新版本", "You're up to date")
+        alert.informativeText = L10n.t("当前版本：v\(currentVersion)", "Current version: v\(currentVersion)")
+        alert.addButton(withTitle: L10n.t("好", "OK"))
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }
@@ -269,20 +500,29 @@ final class UpdateController: ObservableObject {
     private func presentUpdatePrompt(for manifest: ReleaseManifest) -> UpdatePromptChoice {
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "发现新版本 v\(manifest.normalizedVersion)"
+        alert.messageText = L10n.t(
+            "发现新版本 v\(manifest.normalizedVersion)",
+            "New version v\(manifest.normalizedVersion) available"
+        )
 
         var lines: [String] = []
         if let notes = manifest.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+            lines.append(L10n.t("更新内容：", "Release notes:"))
             lines.append(notes)
         }
-        lines.append("当前版本 v\(currentVersion)。")
-        lines.append("是否立即下载并安装？下载过程会显示进度，安装完成后 mrun 会自动重启并恢复运行中的服务。")
+        lines.append(L10n.t("当前版本 v\(currentVersion)。", "Current version v\(currentVersion)."))
+        lines.append(
+            L10n.t(
+                "是否立即下载并安装？下载过程会显示进度，安装完成后 mrun 会自动重启并恢复运行中的服务。",
+                "Download and install now? Progress is shown while downloading, and mrun restarts with running services restored."
+            )
+        )
         alert.informativeText = lines.joined(separator: "\n\n")
 
-        alert.addButton(withTitle: "立即更新")
-        alert.addButton(withTitle: "稍后")
+        alert.addButton(withTitle: L10n.t("立即更新", "Update Now"))
+        alert.addButton(withTitle: L10n.t("稍后", "Later"))
         if autoUpdateEnabled {
-            alert.addButton(withTitle: "不再提醒")
+            alert.addButton(withTitle: L10n.t("不再提醒", "Don't Remind"))
         }
         NSApp.activate(ignoringOtherApps: true)
 
@@ -301,28 +541,25 @@ final class UpdateController: ObservableObject {
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = message
-        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: L10n.t("好", "OK"))
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }
 }
 
-private enum UpdatePromptChoice {
-    case updateNow
-    case later
-    case neverRemind
-}
-
 private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let onProgress: @Sendable (Double?) -> Void
+    private let onResumeData: @Sendable (Data) -> Void
     private let onFinish: @Sendable (Result<(URL, URLResponse), Error>) -> Void
     private var finished = false
 
     init(
         onProgress: @escaping @Sendable (Double?) -> Void,
+        onResumeData: @escaping @Sendable (Data) -> Void,
         onFinish: @escaping @Sendable (Result<(URL, URLResponse), Error>) -> Void
     ) {
         self.onProgress = onProgress
+        self.onResumeData = onResumeData
         self.onFinish = onFinish
     }
 
@@ -339,6 +576,19 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
         }
         let value = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
         onProgress(min(max(value, 0), 1))
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didResumeAtOffset fileOffset: Int64,
+        expectedTotalBytes: Int64
+    ) {
+        guard expectedTotalBytes > 0 else {
+            onProgress(nil)
+            return
+        }
+        onProgress(min(max(Double(fileOffset) / Double(expectedTotalBytes), 0), 1))
     }
 
     func urlSession(
@@ -368,7 +618,14 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     ) {
         guard !finished else { return }
         if let error {
-            finish(.failure(error))
+            if let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+                onResumeData(data)
+            }
+            if (error as NSError).code == NSURLErrorCancelled {
+                finish(.failure(UpdateCheckError.cancelled))
+            } else {
+                finish(.failure(error))
+            }
         } else {
             finish(.failure(UpdateCheckError.invalidResponse))
         }
@@ -381,7 +638,7 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     }
 }
 
-private enum UpdateCheckError: LocalizedError {
+enum UpdateCheckError: LocalizedError, Equatable {
     case invalidResponse
     case httpStatus(Int)
     case downloadStatus(Int)
@@ -389,26 +646,32 @@ private enum UpdateCheckError: LocalizedError {
     case missingDownloadURL
     case missingChecksum
     case notAppBundle
+    case cancelled
 
     var errorDescription: String? {
         switch self {
         case .invalidResponse:
-            return "GitHub 返回了无效响应。"
+            return L10n.t("GitHub 返回了无效响应。", "GitHub returned an invalid response.")
         case .httpStatus(let statusCode):
             if statusCode == 404 {
-                return "GitHub 上还没有发布版本信息（version.json）。"
+                return L10n.t(
+                    "GitHub 上还没有发布版本信息（version.json）。",
+                    "No release manifest (version.json) found on GitHub."
+                )
             }
-            return "GitHub 返回错误（HTTP \(statusCode)）。"
+            return L10n.t("GitHub 返回错误（HTTP \(statusCode)）。", "GitHub returned HTTP \(statusCode).")
         case .downloadStatus(let statusCode):
-            return "下载更新失败（HTTP \(statusCode)）。"
+            return L10n.t("下载更新失败（HTTP \(statusCode)）。", "Update download failed (HTTP \(statusCode)).")
         case .invalidManifest:
-            return "version.json 格式不正确。"
+            return L10n.t("version.json 格式不正确。", "version.json is malformed.")
         case .missingDownloadURL:
-            return "版本信息缺少下载地址。"
+            return L10n.t("版本信息缺少下载地址。", "Release manifest is missing the download URL.")
         case .missingChecksum:
-            return "版本信息缺少 SHA-256 校验值。"
+            return L10n.t("版本信息缺少 SHA-256 校验值。", "Release manifest is missing the SHA-256 checksum.")
         case .notAppBundle:
-            return "当前不是从 mrun.app 运行，无法自动更新。"
+            return L10n.t("当前不是从 mrun.app 运行，无法自动更新。", "Auto update requires running from mrun.app.")
+        case .cancelled:
+            return L10n.t("下载已取消。", "Download cancelled.")
         }
     }
 }

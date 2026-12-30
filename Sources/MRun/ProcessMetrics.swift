@@ -1,10 +1,21 @@
 import Foundation
 
+struct SessionProcess: Equatable, Sendable, Identifiable {
+    var pid: pid_t
+    var parentPID: pid_t
+    var cpuPercent: Double
+    var memoryBytes: UInt64
+    var command: String
+
+    var id: pid_t { pid }
+}
+
 struct SessionMetrics: Equatable, Sendable {
     var processCount: Int = 0
     var cpuPercent: Double = 0
     var memoryBytes: UInt64 = 0
     var listeningPorts: [Int] = []
+    var processes: [SessionProcess] = []
 
     static let empty = SessionMetrics()
 }
@@ -19,26 +30,40 @@ enum ProcessMetricsSampler {
     private static func sampleSynchronously(processGroupID: pid_t) -> SessionMetrics {
         let processList = run(
             executable: "/bin/ps",
-            arguments: ["-axo", "pgid=,pid=,%cpu=,rss="]
+            arguments: ["-axo", "pgid=,pid=,ppid=,%cpu=,rss=,command="]
         )
 
         var memberPIDs: [pid_t] = []
         var cpuPercent: Double = 0
         var memoryKilobytes: UInt64 = 0
+        var processes: [SessionProcess] = []
 
         for line in processList.split(whereSeparator: \.isNewline) {
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count >= 4,
+            let fields = line.split(separator: " ", maxSplits: 5, omittingEmptySubsequences: true)
+            guard fields.count >= 5,
                   let pgid = pid_t(fields[0]),
                   pgid == processGroupID,
                   let pid = pid_t(fields[1]),
-                  let cpu = Double(fields[2]),
-                  let rss = UInt64(fields[3]) else {
+                  let ppid = pid_t(fields[2]),
+                  let cpu = Double(fields[3]),
+                  let rss = UInt64(fields[4]) else {
                 continue
             }
+            let command = fields.count > 5
+                ? String(fields[5]).trimmingCharacters(in: .whitespaces)
+                : ""
             memberPIDs.append(pid)
             cpuPercent += cpu
             memoryKilobytes += rss
+            processes.append(
+                SessionProcess(
+                    pid: pid,
+                    parentPID: ppid,
+                    cpuPercent: cpu,
+                    memoryBytes: rss * 1024,
+                    command: command
+                )
+            )
         }
 
         guard !memberPIDs.isEmpty else {
@@ -50,7 +75,8 @@ enum ProcessMetricsSampler {
             processCount: memberPIDs.count,
             cpuPercent: cpuPercent,
             memoryBytes: memoryKilobytes * 1024,
-            listeningPorts: ports
+            listeningPorts: ports,
+            processes: processes.sorted { $0.pid < $1.pid }
         )
     }
 
