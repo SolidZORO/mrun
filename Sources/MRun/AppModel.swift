@@ -6,29 +6,11 @@ private struct UpdateResumeState: Codable {
     var serviceIDs: [UUID]
 }
 
-enum SplitMode: Equatable {
-    case off
-    case vertical
-    case horizontal
-
-    var next: SplitMode {
-        switch self {
-        case .off:
-            return .vertical
-        case .vertical:
-            return .horizontal
-        case .horizontal:
-            return .off
-        }
-    }
-}
-
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var config: AppConfig
     @Published private(set) var sessions: [UUID: TerminalSession] = [:]
     @Published var notice: String?
-    @Published var splitMode: SplitMode = .off
 
     let store: ConfigStore
     private var sessionObservers: [UUID: AnyCancellable] = [:]
@@ -67,15 +49,13 @@ final class AppModel: ObservableObject {
         return sessions[selectedServiceID]
     }
 
-    func session(for workspace: Workspace) -> TerminalSession? {
-        guard let serviceID = config.selectedServiceByWorkspace[workspace.id.uuidString] else {
-            return nil
-        }
-        return sessions[serviceID]
+    var splitMode: SplitMode {
+        config.splitMode
     }
 
     func cycleSplitMode() {
-        splitMode = splitMode.next
+        config.splitMode = config.splitMode.next
+        persist()
     }
 
     var isWindowTransparent: Bool {
@@ -83,12 +63,14 @@ final class AppModel: ObservableObject {
     }
 
     func selectWorkspace(_ workspaceID: UUID) {
+        guard config.selectedWorkspaceID != workspaceID else { return }
         config.selectedWorkspaceID = workspaceID
         config.normalizeSelections()
         persist()
     }
 
     func selectService(_ serviceID: UUID, in workspaceID: UUID) {
+        guard config.selectedServiceByWorkspace[workspaceID.uuidString] != serviceID else { return }
         config.selectedServiceByWorkspace[workspaceID.uuidString] = serviceID
         persist()
     }

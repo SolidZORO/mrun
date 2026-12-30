@@ -1,5 +1,6 @@
 import XCTest
 @testable import MRun
+import MRunCore
 
 final class ProcessMetricsTests: XCTestCase {
     func testListeningPortsParsesIPv4IPv6AndDeduplicates() {

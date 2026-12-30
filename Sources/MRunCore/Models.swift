@@ -6,6 +6,23 @@ public enum TerminalTheme: String, Codable, CaseIterable, Sendable {
     case matrix
 }
 
+public enum SplitMode: String, Codable, CaseIterable, Sendable {
+    case off
+    case vertical
+    case horizontal
+
+    public var next: SplitMode {
+        switch self {
+        case .off:
+            return .vertical
+        case .vertical:
+            return .horizontal
+        case .horizontal:
+            return .off
+        }
+    }
+}
+
 public struct AppConfig: Codable, Equatable, Sendable {
     public static let defaultTerminalFontSize = 12
     public static let minimumTerminalFontSize = 10
@@ -17,6 +34,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var terminalTheme: TerminalTheme
     public var terminalBackgroundOpacity: Double?
     public var terminalFontSize: Int
+    public var splitMode: SplitMode
     public var workspaces: [Workspace]
 
     public init(
@@ -26,6 +44,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         terminalTheme: TerminalTheme = .monokai,
         terminalBackgroundOpacity: Double? = nil,
         terminalFontSize: Int = AppConfig.defaultTerminalFontSize,
+        splitMode: SplitMode = .off,
         workspaces: [Workspace] = []
     ) {
         self.version = version
@@ -34,6 +53,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.terminalTheme = terminalTheme
         self.terminalBackgroundOpacity = terminalBackgroundOpacity
         self.terminalFontSize = terminalFontSize
+        self.splitMode = splitMode
         self.workspaces = workspaces
     }
 
@@ -44,6 +64,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case terminalTheme
         case terminalBackgroundOpacity
         case terminalFontSize
+        case splitMode
         case workspaces
     }
 
@@ -67,6 +88,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
             Int.self,
             forKey: .terminalFontSize
         ) ?? Self.defaultTerminalFontSize
+        splitMode = try container.decodeIfPresent(
+            SplitMode.self,
+            forKey: .splitMode
+        ) ?? .off
         workspaces = try container.decode([Workspace].self, forKey: .workspaces)
     }
 

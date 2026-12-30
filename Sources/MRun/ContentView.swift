@@ -30,38 +30,39 @@ struct ContentView: View {
 
             ZStack {
                 if model.splitMode == .off {
-                    TerminalPane(session: model.activeSession)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ZStack {
+                        TerminalPane(session: model.activeSession)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if model.activeSession == nil {
-                        VStack(spacing: 8) {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 30, weight: .light))
-                            Text("在右上角添加一个项目标签")
-                                .font(.system(size: 13))
+                        if model.activeSession == nil {
+                            VStack(spacing: 8) {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 30, weight: .light))
+                                Text("在右上角添加一个项目标签")
+                                    .font(.system(size: 13))
+                            }
+                            .foregroundStyle(.secondary)
                         }
-                        .foregroundStyle(.secondary)
                     }
-                } else {
-                    SplitTerminalView(model: model)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .background(
-                model.activeSession == nil && model.splitMode == .off
-                    ? Color(nsColor: .windowBackgroundColor)
-                    : Color.clear
-            )
-            .padding(5)
-            .background(
-                TerminalSurroundShape(gap: 5)
-                    .fill(
+                    .background(
                         model.activeSession == nil
                             ? Color(nsColor: .windowBackgroundColor)
-                            : Color(nsColor: model.config.terminalSurfaceColor),
-                        style: FillStyle(eoFill: true)
+                            : Color.clear
                     )
-            )
+                    .padding(5)
+                    .background(
+                        TerminalSurroundShape(gap: 5)
+                            .fill(
+                                model.activeSession == nil
+                                    ? Color(nsColor: .windowBackgroundColor)
+                                    : Color(nsColor: model.config.terminalSurfaceColor),
+                                style: FillStyle(eoFill: true)
+                            )
+                    )
+                } else {
+                    SplitTerminalView(model: model)
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 920, minHeight: 560)
@@ -206,6 +207,14 @@ private struct WorkspaceTabsView: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            Button(action: onAdd) {
+                Image(systemName: "plus")
+                    .frame(width: 16, height: 16)
+            }
+            .buttonStyle(.borderless)
+            .help("添加项目标签")
+            .accessibilityLabel("添加项目标签")
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
                     ForEach(model.config.workspaces) { workspace in
@@ -227,14 +236,6 @@ private struct WorkspaceTabsView: View {
             .buttonStyle(.borderless)
             .help(splitHelpText)
             .accessibilityLabel("分列")
-
-            Button(action: onAdd) {
-                Image(systemName: "plus")
-                    .frame(width: 16, height: 16)
-            }
-            .buttonStyle(.borderless)
-            .help("添加项目标签")
-            .accessibilityLabel("添加项目标签")
 
             Button {
                 onEdit(model.selectedWorkspaceID ?? model.config.workspaces[0].id)
@@ -316,27 +317,25 @@ private struct SplitTerminalView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        let workspaces = model.config.workspaces
+        let services = model.selectedWorkspace?.services ?? []
         Group {
             switch model.splitMode {
             case .vertical:
                 VStack(spacing: 0) {
-                    ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
+                    ForEach(Array(services.enumerated()), id: \.element.id) { index, service in
                         if index > 0 {
                             splitDivider
                         }
-                        SplitTerminalPane(model: model, workspace: workspace)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        splitPane(service)
                     }
                 }
             case .horizontal:
                 HStack(spacing: 0) {
-                    ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
+                    ForEach(Array(services.enumerated()), id: \.element.id) { index, service in
                         if index > 0 {
                             splitDivider
                         }
-                        SplitTerminalPane(model: model, workspace: workspace)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        splitPane(service)
                     }
                 }
             case .off:
@@ -345,46 +344,76 @@ private struct SplitTerminalView: View {
         }
     }
 
+    private func splitPane(_ service: Service) -> some View {
+        SplitTerminalPane(model: model, service: service)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(5)
+            .background(
+                TerminalSurroundShape(gap: 5)
+                    .fill(
+                        Color(nsColor: model.config.terminalSurfaceColor),
+                        style: FillStyle(eoFill: true)
+                    )
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                select(service)
+            }
+    }
+
+    private func select(_ service: Service) {
+        guard let workspaceID = model.selectedWorkspaceID else { return }
+        model.selectService(service.id, in: workspaceID)
+    }
+
     @ViewBuilder
     private var splitDivider: some View {
         if model.splitMode == .vertical {
             Rectangle()
-                .fill(Color(nsColor: .separatorColor))
+                .fill(SplitChrome.divider)
                 .frame(height: 1)
         } else {
             Rectangle()
-                .fill(Color(nsColor: .separatorColor))
+                .fill(SplitChrome.divider)
                 .frame(width: 1)
         }
     }
 }
 
+private enum SplitChrome {
+    static var divider: Color {
+        solidColor(dark: 0.55, light: 0.52)
+    }
+
+    private static func solidColor(dark: CGFloat, light: CGFloat) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let value = isDark ? dark : light
+            return NSColor(srgbRed: value, green: value, blue: value, alpha: 1)
+        })
+    }
+}
+
 private struct SplitTerminalPane: View {
     @ObservedObject var model: AppModel
-    let workspace: Workspace
+    let service: Service
 
     var body: some View {
-        let session = model.session(for: workspace)
-        let selected = workspace.id == model.selectedWorkspaceID
+        let session = model.sessions[service.id]
+        let selected = service.id == model.selectedServiceID
 
         VStack(spacing: 0) {
             Button {
-                model.selectWorkspace(workspace.id)
+                select()
             } label: {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(statusColor(session?.status ?? .idle))
                         .frame(width: 6, height: 6)
-                    Text(workspace.name)
+                    Text(service.name)
                         .font(.caption.weight(selected ? .semibold : .regular))
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
                         .lineLimit(1)
-                    if let service = session?.service {
-                        Text(service.name)
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 8)
@@ -393,17 +422,21 @@ private struct SplitTerminalPane: View {
             }
             .buttonStyle(.plain)
             .background(
-                Color(nsColor: model.config.terminalSurfaceColor)
+                Color(nsColor: .windowBackgroundColor)
                     .overlay(selected ? Color.accentColor.opacity(0.12) : Color.clear)
             )
-            .help("切换到 \(workspace.name)")
+            .help("切换到 \(service.name)")
 
             Rectangle()
-                .fill(Color(nsColor: .separatorColor).opacity(0.7))
+                .fill(SplitChrome.divider)
                 .frame(height: 1)
 
             if let session {
-                TerminalPane(session: session, autoFocus: selected)
+                TerminalPane(
+                    session: session,
+                    autoFocus: selected,
+                    onActivate: { select() }
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 6) {
@@ -417,6 +450,11 @@ private struct SplitTerminalPane: View {
                 .background(Color(nsColor: .windowBackgroundColor))
             }
         }
+    }
+
+    private func select() {
+        guard let workspaceID = model.selectedWorkspaceID else { return }
+        model.selectService(service.id, in: workspaceID)
     }
 }
 

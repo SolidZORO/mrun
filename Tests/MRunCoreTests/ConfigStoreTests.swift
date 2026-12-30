@@ -15,6 +15,7 @@ final class ConfigStoreTests: XCTestCase {
             terminalTheme: .matrix,
             terminalBackgroundOpacity: 0.62,
             terminalFontSize: 16,
+            splitMode: .horizontal,
             workspaces: [workspace]
         )
         config.normalizeSelections()
@@ -29,6 +30,7 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertEqual(loaded.config.terminalTheme, .matrix)
         XCTAssertEqual(loaded.config.terminalBackgroundOpacity, 0.62)
         XCTAssertEqual(loaded.config.terminalFontSize, 16)
+        XCTAssertEqual(loaded.config.splitMode, .horizontal)
     }
 
     func testLegacyConfigWithoutThemeDefaultsToMonokai() throws {
@@ -57,6 +59,7 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertNil(config.terminalBackgroundOpacity)
         XCTAssertEqual(config.terminalFontSize, AppConfig.defaultTerminalFontSize)
         XCTAssertEqual(AppConfig.defaultTerminalFontSize, 12)
+        XCTAssertEqual(config.splitMode, .off)
     }
 
     func testTerminalFontSizeClampsToSupportedRange() throws {

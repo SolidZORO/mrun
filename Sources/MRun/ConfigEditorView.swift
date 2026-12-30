@@ -2,6 +2,7 @@ import AppKit
 import MRunCore
 import SwiftTerm
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum SettingsSection: Hashable {
     case appearance
@@ -669,6 +670,8 @@ private struct CheckerboardBackground: View {
 private struct WorkspaceEditor: View {
     @Binding var workspace: Workspace
     let nameFocus: FocusState<SettingsField?>.Binding
+    @State private var draggingServiceID: UUID?
+    @State private var dropTargetServiceID: UUID?
 
     var body: some View {
         ScrollView {
@@ -686,6 +689,9 @@ private struct WorkspaceEditor: View {
                     Text("服务")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
+                    Text("拖拽排序")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                     Spacer()
                     Button {
                         workspace.services.append(
@@ -702,9 +708,22 @@ private struct WorkspaceEditor: View {
                 }
 
                 ForEach($workspace.services) { $service in
-                    ServiceEditor(service: $service) {
+                    ServiceEditor(
+                        service: $service,
+                        isDropTarget: dropTargetServiceID == service.id,
+                        onDragStarted: { draggingServiceID = service.id }
+                    ) {
                         workspace.services.removeAll { $0.id == service.id }
                     }
+                    .onDrop(
+                        of: [UTType.text],
+                        delegate: ServiceDropDelegate(
+                            targetServiceID: service.id,
+                            services: $workspace.services,
+                            draggingServiceID: $draggingServiceID,
+                            dropTargetServiceID: $dropTargetServiceID
+                        )
+                    )
                 }
             }
             .padding(18)
@@ -715,11 +734,23 @@ private struct WorkspaceEditor: View {
 
 private struct ServiceEditor: View {
     @Binding var service: Service
+    let isDropTarget: Bool
+    let onDragStarted: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isDropTarget ? Color.accentColor : Color.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+                    .help("拖拽调整顺序")
+                    .onDrag {
+                        onDragStarted()
+                        return NSItemProvider(object: service.id.uuidString as NSString)
+                    }
                 Toggle("启用", isOn: $service.enabled)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
@@ -764,7 +795,10 @@ private struct ServiceEditor: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                .stroke(
+                    isDropTarget ? Color.accentColor : Color.primary.opacity(0.08),
+                    lineWidth: isDropTarget ? 1.5 : 1
+                )
         )
     }
 
@@ -779,5 +813,49 @@ private struct ServiceEditor: View {
         if panel.runModal() == .OK, let url = panel.url {
             service.directory = url.path
         }
+    }
+}
+
+private struct ServiceDropDelegate: DropDelegate {
+    let targetServiceID: UUID
+    @Binding var services: [Service]
+    @Binding var draggingServiceID: UUID?
+    @Binding var dropTargetServiceID: UUID?
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingServiceID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard draggingServiceID != nil else { return }
+        dropTargetServiceID = targetServiceID
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropTargetServiceID == targetServiceID {
+            dropTargetServiceID = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer {
+            draggingServiceID = nil
+            dropTargetServiceID = nil
+        }
+        guard let draggingServiceID,
+              draggingServiceID != targetServiceID,
+              let sourceIndex = services.firstIndex(where: { $0.id == draggingServiceID }),
+              let targetIndex = services.firstIndex(where: { $0.id == targetServiceID }) else {
+            return false
+        }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            let service = services.remove(at: sourceIndex)
+            services.insert(service, at: targetIndex)
+        }
+        return true
     }
 }
