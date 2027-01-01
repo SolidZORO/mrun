@@ -1,4 +1,5 @@
 .build/
 dist/
+mrun.app/
 .DS_Store
 *.xcuserstate
